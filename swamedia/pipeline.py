@@ -146,14 +146,27 @@ def run_convert(store, drive, records, approvals, workdir, *, kind="all", only_i
     state = store.load_json(STATE_PATH, {"tasks": {}})
     tasks = state["tasks"]
     started = time.time()
-    for rid in sorted(approved):
+    # Priorities: items that already have ready media come first (so new episodes of live series are found and
+    # converted soon); other items are planned only until enough work is found for this run.
+    ready_items = {t["item_id"] for t in tasks.values() if t.get("ready")}
+    order = sorted(approved, key=lambda r: (0 if r in ready_items else 1, int(r) if str(r).isdigit() else 0, str(r)))
+    found = 0
+    for rid in order:
         rec = records[rid]
         if (kind != "all" and rec.get("type") != kind) or (only_item_id and rid != str(only_item_id)):
             continue
+        if not only_item_id and rid not in ready_items and found >= max_files:
+            break  # enough convertible work found; skip planning the rest (saves Drive calls and time)
+        if time.time() - started > budget_seconds * 0.4:
+            rep["problems"].append("planning stopped early (time budget); remaining items planned next run")
+            break
         plan = plan_item(rid, rec, drive)
         rep["problems"] += [f"item {rid}: {i['type']}" for i in plan["issues"] if i["type"] in {"permission", "quota", "unsupported_source"}]
         for t in plan["tasks"]:
             tasks[t["key"]] = st.merge_task(tasks.get(t["key"]), t)
+            tk = tasks[t["key"]]
+            if st.eligible(tk, now_fn()) and not (tk["status"] == "uploaded" and tk.get("ready")):
+                found += 1
     if manual_retry:
         for t in tasks.values():
             if t["status"] == "failed":
@@ -161,6 +174,7 @@ def run_convert(store, drive, records, approvals, workdir, *, kind="all", only_i
     todo = [t for t in tasks.values() if t["item_id"] in approved and st.eligible(t, now_fn())
             and (kind == "all" or records[t["item_id"]].get("type") == kind)
             and (not only_item_id or t["item_id"] == str(only_item_id)) and not (t["status"] == "uploaded" and t["ready"])]
+    todo.sort(key=lambda t: 0 if t["item_id"] in ready_items else 1)  # stable: keeps file order inside each group
     os.makedirs(workdir, exist_ok=True)
     batch = []  # (task, local_mp4)
 
@@ -216,6 +230,10 @@ def run_convert(store, drive, records, approvals, workdir, *, kind="all", only_i
                           PURGE_PATH: purge_report(records, tasks)}, "swamedia: checkpoint")
     except Exception as e:
         rep["problems"].append(f"checkpoint commit failed: {type(e).__name__}; pending tasks stay pending")
+    pc = Counter(rep["problems"])
+    rep["problems"] = [f"{k} (x{v})" if v > 1 else k for k, v in list(pc.items())[:100]]
+    if len(pc) > 100:
+        rep["problems"].append(f"... {len(pc) - 100} more distinct problems omitted")
     c = Counter(t["status"] for t in tasks.values())
     rep["blocked"] = sum(1 for t in tasks.values() if t.get("blocked"))
     rep["pending"] = c["approved"] + c["failed"] + c["downloading"] + c["converted"]
