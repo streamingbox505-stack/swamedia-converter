@@ -5,10 +5,11 @@ on:
       mode: {description: "discover | dry-run | convert", type: choice, default: discover, options: [discover, dry-run, convert, sync-d1]}
       kind: {description: "movie / series / all", type: choice, default: all, options: [all, movie, series]}
       only_item_id: {description: "SwaMedia item ID moja (hiari)", type: string, default: ""}
-      max_files: {description: "Idadi ya juu ya faili kwa run", type: string, default: "5"}
+      max_files: {description: "Idadi ya juu ya faili kwa run", type: string, default: "100"}
       manual_retry: {description: "Rudia failed zinazostahili (si blocked-adult; adult haina bypass)", type: boolean, default: false}
   schedule:
-    - cron: "0 22 * * *"   # kila siku 22:00 UTC (01:00 EAT). Convert inafanya kazi tu ikiwa vars.ENABLE_CONVERSION == 'true'
+    - cron: "0 */2 * * *"   # kila saa 2: convert (inafanya kazi tu ikiwa vars.ENABLE_CONVERSION == 'true')
+    - cron: "0 19 * * *"    # saa 22:00 EAT kila siku: sync-d1 tu (ili kulinda quota ya D1)
 permissions:
   contents: read
 concurrency:
@@ -44,7 +45,7 @@ jobs:
           CF_ACCOUNT_ID: ${{ vars.CF_ACCOUNT_ID }}
           D1_DATABASE_ID: ${{ vars.D1_DATABASE_ID }}
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
-          IN_MODE: ${{ inputs.mode || 'convert' }}
+          IN_MODE: ${{ inputs.mode || (github.event.schedule == '0 19 * * *' && 'sync-d1' || 'convert') }}
         run: |
           need() { for v in "$@"; do [ -n "${!v}" ] || { echo "::error::missing $v"; exit 1; }; done; }
           case "$IN_MODE" in
@@ -62,33 +63,17 @@ jobs:
           CF_ACCOUNT_ID: ${{ vars.CF_ACCOUNT_ID }}
           D1_DATABASE_ID: ${{ vars.D1_DATABASE_ID }}
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
-          IN_MODE: ${{ inputs.mode || 'convert' }}
+          IN_MODE: ${{ inputs.mode || (github.event.schedule == '0 19 * * *' && 'sync-d1' || 'convert') }}
           IN_KIND: ${{ inputs.kind || 'all' }}
-          IN_MAX: ${{ inputs.max_files || vars.SCHEDULED_MAX_FILES || '20' }}
+          IN_MAX: ${{ inputs.max_files || vars.SCHEDULED_MAX_FILES || '100' }}
+          IN_BUDGET: ${{ github.event_name == 'schedule' && '105' || '310' }}
           AUTO_APPROVE: ${{ vars.AUTO_APPROVE }}
           IN_ITEM: ${{ inputs.only_item_id }}
           IN_RETRY: ${{ inputs.manual_retry }}
         run: |
-          args=(--mode "$IN_MODE" --kind "$IN_KIND" --max-files "$IN_MAX" --budget-minutes 310)
+          args=(--mode "$IN_MODE" --kind "$IN_KIND" --max-files "$IN_MAX" --budget-minutes "$IN_BUDGET")
           [ -n "$IN_ITEM" ] && args+=(--only-item-id "$IN_ITEM")
           [ "$IN_RETRY" = "true" ] && args+=(--manual-retry)
-          if [ "$AUTO_APPROVE" = "true" ]; then args+=(--auto-approve); elif [ -f approved_items.json ]; then args+=(--approvals approved_items.json); fi
-          python -m swamedia.cli "${args[@]}"
-      - name: Sync D1 after convert (metadata + ready media links)
-        if: success() && (github.event_name == 'schedule' || inputs.mode == 'convert') && vars.ENABLE_CONVERSION == 'true'
-        env:
-          HF_REPO: ${{ vars.HF_REPO }}
-          HF_ALLOW_PUBLIC: ${{ vars.HF_ALLOW_PUBLIC }}
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          CF_ACCOUNT_ID: ${{ vars.CF_ACCOUNT_ID }}
-          D1_DATABASE_ID: ${{ vars.D1_DATABASE_ID }}
-          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
-          AUTO_APPROVE: ${{ vars.AUTO_APPROVE }}
-        run: |
-          for v in HF_REPO HF_TOKEN CF_ACCOUNT_ID D1_DATABASE_ID CF_API_TOKEN; do
-            [ -n "${!v}" ] || { echo "::warning::D1 sync skipped, missing $v"; exit 0; }
-          done
-          args=(--mode sync-d1 --out out_sync)
           if [ "$AUTO_APPROVE" = "true" ]; then args+=(--auto-approve); elif [ -f approved_items.json ]; then args+=(--approvals approved_items.json); fi
           python -m swamedia.cli "${args[@]}"
       - name: Job summary
