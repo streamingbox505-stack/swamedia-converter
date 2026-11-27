@@ -1,0 +1,102 @@
+name: swamedia-parallel
+# Convert-only, N jobs kwa pamoja. Kila job inachukua items zake tu (id % N) => hakuna kugongana.
+# Kila job inaandika faili lake la state (state/shards/I-of-N.json); job ya "merge" inaviunganisha mwishoni.
+on:
+  workflow_dispatch:
+    inputs:
+      shards: {description: "Idadi ya jobs sambamba (max 20)", type: choice, default: "10", options: ["4", "10", "15", "20"]}
+      files_per_shard: {description: "Faili kwa kila job", type: string, default: "30"}
+      kind: {description: "movie / series / all", type: choice, default: all, options: [all, movie, series]}
+      budget_minutes: {description: "Dakika za juu kwa kila job (max 330)", type: string, default: "300"}
+permissions:
+  contents: read
+concurrency:   # kikundi kile kile cha swamedia-converter: hazikimbii pamoja (zinaandika state ile ile)
+  group: swamedia-converter-${{ vars.HF_REPO || 'unset' }}
+  cancel-in-progress: false
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.11"}
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: pip install -r requirements-dev.txt
+      - run: python -m pytest -q tests
+      - id: m
+        env: {N: "${{ inputs.shards }}"}
+        run: |
+          n=$(( ${N:-10} )); [ "$n" -ge 1 ] && [ "$n" -le 20 ] || { echo "::error::shards 1..20"; exit 1; }
+          echo "matrix=$(python -c "import json,sys;print(json.dumps(list(range(int(sys.argv[1])))))" "$n")" >> "$GITHUB_OUTPUT"
+  convert:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.11"}
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: pip install -r requirements.txt
+      - name: Convert shard
+        env:
+          HF_REPO: ${{ vars.HF_REPO }}
+          HF_ALLOW_PUBLIC: ${{ vars.HF_ALLOW_PUBLIC }}
+          HF_PREV_REPOS: ${{ vars.HF_PREV_REPOS }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          GDRIVE_SERVICE_ACCOUNT_JSON: ${{ secrets.GDRIVE_SERVICE_ACCOUNT_JSON }}
+          ENABLE_CONVERSION: ${{ vars.ENABLE_CONVERSION }}
+          AUTO_APPROVE: ${{ vars.AUTO_APPROVE }}
+          SHARD: ${{ matrix.shard }}
+          N: ${{ inputs.shards }}
+          IN_KIND: ${{ inputs.kind }}
+          IN_MAX: ${{ inputs.files_per_shard }}
+          IN_BUDGET: ${{ inputs.budget_minutes }}
+        run: |
+          need() { for v in "$@"; do [ -n "${!v}" ] || { echo "::error::missing $v"; exit 1; }; done; }
+          need GDRIVE_SERVICE_ACCOUNT_JSON HF_REPO HF_TOKEN
+          args=(--mode convert --kind "$IN_KIND" --max-files "$IN_MAX" --budget-minutes "$IN_BUDGET" --shard "$SHARD/$N" --batch-size 3)
+          if [ "$AUTO_APPROVE" = "true" ]; then args+=(--auto-approve); elif [ -f approved_items.json ]; then args+=(--approvals approved_items.json); fi
+          python -m swamedia.cli "${args[@]}"
+      - name: Job summary
+        if: always()
+        run: '[ -f out/summary.md ] && cat out/summary.md >> "$GITHUB_STEP_SUMMARY"; true'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shard-${{ matrix.shard }}-report
+          path: out/convert_report.json
+          if-no-files-found: ignore
+          retention-days: 7
+  merge:
+    needs: [plan, convert]
+    if: ${{ always() && needs.plan.result == 'success' }}   # inaunganisha hata kama job moja imeshindwa
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.11"}
+      - run: pip install -r requirements.txt
+      - name: Merge shards -> tasks.json + serving.json (one commit)
+        env:
+          HF_REPO: ${{ vars.HF_REPO }}
+          HF_ALLOW_PUBLIC: ${{ vars.HF_ALLOW_PUBLIC }}
+          HF_PREV_REPOS: ${{ vars.HF_PREV_REPOS }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          AUTO_APPROVE: ${{ vars.AUTO_APPROVE }}
+        run: |
+          args=(--mode merge-shards)
+          if [ "$AUTO_APPROVE" = "true" ]; then args+=(--auto-approve); elif [ -f approved_items.json ]; then args+=(--approvals approved_items.json); fi
+          python -m swamedia.cli "${args[@]}"
+      - name: Job summary
+        if: always()
+        run: '[ -f out/summary.md ] && cat out/summary.md >> "$GITHUB_STEP_SUMMARY"; true'
