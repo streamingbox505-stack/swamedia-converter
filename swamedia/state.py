@@ -75,7 +75,7 @@ def merge_task(existing: dict | None, fresh: dict) -> dict:
     if existing["resume_key"] == fresh["resume_key"]:
         if fresh["status"] == "needs_review":
             return fresh
-        keep = ("status", "attempts", "next_retry_at", "blocked", "reason", "ready", "failure_stage")
+        keep = ("status", "attempts", "next_retry_at", "blocked", "reason", "ready", "failure_stage", "repo")
         return {**fresh, **{k: existing[k] for k in keep if k in existing}}
     fresh["replaces"] = existing["resume_key"]
     return fresh

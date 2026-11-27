@@ -177,8 +177,10 @@ class FakeStore:
         self.files, self.json, self.fail = {}, {}, fail_commit
     def ensure_private(self): pass
     def load_json(self, p, d): return json.loads(json.dumps(self.json[p])) if p in self.json else d
-    def commit(self, videos, jsons, msg):
+    def list_files(self, prefix): return sorted(k for k in self.json if k.startswith(prefix.rstrip("/") + "/"))
+    def commit(self, videos, jsons, msg, deletes=()):
         if self.fail: raise RuntimeError("boom")
+        for d in deletes: self.json.pop(d, None)
         for src, dst in videos: self.files[dst] = os.path.getsize(src)
         for k, v in jsons.items(): self.json[k] = json.loads(json.dumps(v))
     def verify_remote(self, path, size): return self.files.get(path) == size
@@ -217,6 +219,58 @@ class PriorityTests(unittest.TestCase):
         self.assertEqual(len(rep["problems"]), len(set(rep["problems"])))
 
 
+class ShardTests(unittest.TestCase):
+    def _env(self, n_items=6):
+        class D:
+            def list_page(self, fid, tok, rk): return {"files": [vid("F" + fid, "EP 1.mp4")]}
+            def get_meta(self, fid, rk=None): return {"id": fid, "name": "EP 1.mp4", "mimeType": "video/mp4", "size": "10"}
+            def download(self, f, dest): raise DriveError("network", "test")
+        recs = {str(i): rec(id=i, video_url=f"https://drive.google.com/drive/folders/R{i}") for i in range(1, n_items + 1)}
+        ap = {"items": [{"id": i, "source_version": policy.source_version(r), "approved_by": "o", "approved_at": "x"} for i, r in recs.items()]}
+        return D(), recs, ap
+    def test_shard_of_disjoint_and_complete(self):
+        n = 4; ids = [str(i) for i in range(1, 50)] + ["abc", "x9"]
+        parts = [{i for i in ids if pipeline.shard_of(i, n) == k} for k in range(n)]
+        self.assertEqual(set().union(*parts), set(ids)); self.assertEqual(sum(map(len, parts)), len(ids))
+    def test_shards_write_only_own_file_then_merge(self):
+        D, recs, ap = self._env(); store = FakeStore()
+        reps = [pipeline.run_convert(store, D, recs, ap, tempfile.mkdtemp(), enabled=True, max_files=10, shard=(k, 3)) for k in range(3)]
+        self.assertNotIn(pipeline.STATE_PATH, store.json); self.assertNotIn(pipeline.SERVING_PATH, store.json)
+        shards = [k for k in store.json if k.startswith("state/shards/")]
+        self.assertEqual(len(shards), 3)
+        keys = [set(store.json[k]["tasks"]) for k in shards]
+        self.assertEqual(sum(map(len, keys)), len(set().union(*keys)))  # disjoint
+        out = pipeline.merge_shards(store, recs, ap)
+        self.assertEqual(out["merged_shards"], 3)
+        self.assertEqual(len(store.json[pipeline.STATE_PATH]["tasks"]), 6)
+        self.assertFalse([k for k in store.json if k.startswith("state/shards/")])
+        self.assertEqual(pipeline.merge_shards(store, recs, ap), {"merged_shards": 0})
+    def test_normal_run_folds_and_deletes_leftover_shards(self):
+        D, recs, ap = self._env(); store = FakeStore()
+        pipeline.run_convert(store, D, recs, ap, tempfile.mkdtemp(), enabled=True, max_files=1, shard=(0, 2))
+        self.assertTrue(store.json.get("state/shards/0-of-2.json"))
+        pipeline.run_convert(store, D, recs, ap, tempfile.mkdtemp(), enabled=True, max_files=1)
+        self.assertFalse([k for k in store.json if k.startswith("state/shards/")])
+        self.assertTrue(store.json[pipeline.STATE_PATH]["tasks"])
+
+
+class PrevRepoTests(unittest.TestCase):
+    def test_ready_from_old_repo_not_reconverted_and_keeps_repo(self):
+        class D:
+            def list_page(self, fid, tok, rk): return {"files": [vid("F1", "EP 1.mp4")]}
+            def get_meta(self, fid, rk=None): return {"id": fid, "name": "EP 1.mp4", "mimeType": "video/mp4", "size": "10"}
+            def download(self, f, dest): raise AssertionError("must not download")
+        r = rec(id=5, video_url="https://drive.google.com/drive/folders/R5")
+        ap = {"items": [{"id": "5", "source_version": policy.source_version(r), "approved_by": "o", "approved_at": "x"}]}
+        t = pipeline.plan_item("5", r, D())["tasks"][0]; t["status"], t["ready"] = "uploaded", True
+        store = FakeStore()
+        rep = pipeline.run_convert(store, D(), {"5": r}, ap, tempfile.mkdtemp(), enabled=True, max_files=5, prev_states=[("u/old", {t["key"]: t})])
+        self.assertEqual((rep["inherited"], rep["processed"], rep["failed"]), (1, 0, 0))
+        ep = store.json[pipeline.SERVING_PATH]["items"]["5"]["episodes"][0]
+        self.assertEqual(ep["repo"], "u/old")
+        self.assertEqual(store.json[pipeline.STATE_PATH]["tasks"][t["key"]]["repo"], "u/old")
+
+
 def make_sample(path, audio=True, codec="mpeg4", pix="yuv420p"):
     cmd = ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=321x241:rate=10:duration=2"]
     if audio: cmd += ["-f", "lavfi", "-i", "sine=duration=2"]
@@ -253,6 +307,17 @@ class Conversion(unittest.TestCase):
         rep = pipeline.run_convert(store, FakeDrive(s), {"5": r}, self._approved(r), w, enabled=True)
         self.assertEqual((rep["ready"], rep["uploaded"], rep["failed"]), (0, 0, 1))
         self.assertTrue(os.path.exists(os.path.join(w, "F1.mp4")))  # local backup kept, not cleaned before upload
+    def test_sharded_conversion_ready_after_merge(self):
+        d = tempfile.mkdtemp(); s = os.path.join(d, "s.avi"); make_sample(s)
+        r = rec(id=5, video_url="https://drive.google.com/drive/folders/ROOT")
+        store = FakeStore(); ap = self._approved(r)
+        other = pipeline.shard_of("5", 2) ^ 1
+        rep = pipeline.run_convert(store, FakeDrive(s), {"5": r}, ap, os.path.join(d, "w0"), enabled=True, shard=(other, 2))
+        self.assertEqual(rep["uploaded"], 0)  # not this shard's item
+        rep = pipeline.run_convert(store, FakeDrive(s), {"5": r}, ap, os.path.join(d, "w1"), enabled=True, shard=(pipeline.shard_of("5", 2), 2))
+        self.assertEqual((rep["uploaded"], rep["ready"], rep["failed"]), (1, 1, 0))
+        pipeline.merge_shards(store, {"5": r}, ap)
+        self.assertIn("5", store.json[pipeline.SERVING_PATH]["items"])
     def test_end_to_end_ready_and_exclusion_removes_from_serving(self):
         d = tempfile.mkdtemp(); s = os.path.join(d, "s.avi"); make_sample(s)
         r = rec(id=5, video_url="https://drive.google.com/drive/folders/ROOT")

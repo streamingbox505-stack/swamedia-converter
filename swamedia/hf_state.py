@@ -1,6 +1,6 @@
 """Private Hugging Face dataset adapter. Refuses to write unless the repo is PRIVATE."""
 from __future__ import annotations
-import json, os, sys, tempfile
+import json, os, sys, tempfile, time
 
 
 class PublicRepoError(RuntimeError):
@@ -35,17 +35,32 @@ class HFStore:
             raise
         return json.load(open(p, encoding="utf-8"))
 
-    def commit(self, videos: list[tuple[str, str]], jsons: dict[str, object], message: str):
-        """videos: [(local_path, path_in_repo)]; jsons: {path_in_repo: obj}. One atomic commit (videos + manifest/state)."""
+    def list_files(self, prefix: str) -> list[str]:
+        """Repo files under a directory prefix (e.g. state/shards)."""
+        self.ensure_private()
+        pre = prefix.rstrip("/") + "/"
+        return sorted(f for f in self.api.list_repo_files(self.repo, repo_type="dataset") if f.startswith(pre))
+
+    def commit(self, videos: list[tuple[str, str]], jsons: dict[str, object], message: str, deletes=()):
+        """videos: [(local_path, path_in_repo)]; jsons: {path_in_repo: obj}; deletes: [path_in_repo].
+        One atomic commit. Retries 429/5xx/412 with backoff (parallel shards commit at the same time)."""
         self.ensure_private()  # before anything else, so a public repo is never written to
-        from huggingface_hub import CommitOperationAdd
+        from huggingface_hub import CommitOperationAdd, CommitOperationDelete
         tmp = tempfile.mkdtemp()
         ops = [CommitOperationAdd(path_in_repo=dst, path_or_fileobj=src) for src, dst in videos]
         for dst, obj in jsons.items():
             lp = os.path.join(tmp, dst.replace("/", "__"))
             json.dump(obj, open(lp, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
             ops.append(CommitOperationAdd(path_in_repo=dst, path_or_fileobj=lp))
-        return self.api.create_commit(self.repo, ops, repo_type="dataset", commit_message=message)
+        ops += [CommitOperationDelete(path_in_repo=d) for d in deletes]
+        for attempt in range(6):
+            try:
+                return self.api.create_commit(self.repo, ops, repo_type="dataset", commit_message=message)
+            except Exception as e:
+                code = getattr(getattr(e, "response", None), "status_code", None)
+                if attempt == 5 or code not in (409, 412, 429, 500, 502, 503, 504):
+                    raise
+                time.sleep(min(20 * 2 ** attempt, 300) + (hash(message) % 7))
 
     def verify_remote(self, path: str, size: int) -> bool:
         """Read-back: file exists in the private repo with the expected size."""

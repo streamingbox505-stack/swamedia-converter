@@ -56,7 +56,7 @@ def build_statements(records, decisions, approved, tasks, hf_repo):
         info = t.get("info") or {}
         out.append(_ins("media", {"media_id": media_id(t["key"]), "item_id": rid, "drive_file_id": t["file_id"],
                                   "original_name": t["original_name"], "season": t["season"], "episode": t["episode"],
-                                  "part": t["part"], "hf_repo": hf_repo, "hf_folder": f"videos/swamedia/{rid}/",
+                                  "part": t["part"], "hf_repo": t.get("repo") or hf_repo, "hf_folder": f"videos/swamedia/{rid}/",
                                   "hf_path": t["path"], "status": t["status"], "ready": int(bool(t.get("ready"))),
                                   "duration": info.get("duration"), "size": info.get("size"), "updated_at": ts}, mk))
     # excluded items: also remove any media rows from serving

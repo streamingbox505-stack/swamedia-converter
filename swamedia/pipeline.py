@@ -1,6 +1,6 @@
 """Orchestration: discover -> dry-run -> convert (private HF, resume, fail-closed)."""
 from __future__ import annotations
-import json, os, shutil, time
+import json, os, shutil, time, zlib
 from collections import Counter
 
 from . import policy, state as st
@@ -10,6 +10,54 @@ from .drive import DriveError, DriveFile, DriveRef, walk_folder
 from .naming import normalize_dj, parse_episode, sort_key, find_conflicts, EpisodeInfo
 
 STATE_PATH, SERVING_PATH, PURGE_PATH = "state/tasks.json", "manifest/serving.json", "reports/purge_report.json"
+SHARD_DIR = "state/shards"
+
+
+# ---------- parallel shards ----------
+def shard_of(item_id, n: int) -> int:
+    """Every task of one item belongs to exactly one shard (disjoint work => no state conflicts)."""
+    s = str(item_id)
+    return (int(s) if s.isdigit() else zlib.crc32(s.encode())) % n
+
+
+def shard_path(i: int, n: int) -> str:
+    return f"{SHARD_DIR}/{i}-of-{n}.json"
+
+
+def load_state(store):
+    """tasks.json overlaid with any leftover shard files. Returns (state, shard_paths_to_delete_on_next_commit)."""
+    state = store.load_json(STATE_PATH, {"tasks": {}})
+    paths = list(store.list_files(SHARD_DIR)) if hasattr(store, "list_files") else []
+    for p in paths:
+        state["tasks"].update(store.load_json(p, {"tasks": {}}).get("tasks", {}))
+    return state, paths
+
+
+def inherit_ready(tasks: dict, prev_states) -> int:
+    """prev_states: [(repo, tasks_dict)] of earlier (full) datasets. Their ready videos are adopted as-is
+    (task['repo'] says where the file lives), so they are never converted again. Newest repo wins."""
+    n = 0
+    for repo, ptasks in prev_states:
+        for k, t in ptasks.items():
+            if t.get("status") == "uploaded" and t.get("ready") and not (tasks.get(k) or {}).get("ready"):
+                tasks[k] = {**t, "repo": t.get("repo") or repo}
+                n += 1
+    return n
+
+
+def merge_shards(store, records, approvals, prev_states=()):
+    """Fold all shard files into tasks.json + serving manifest in ONE commit (also deletes the shard files)."""
+    store.ensure_private()
+    approved, _ = policy.approved_ids(records, store.load_json("approved_items.json", {"items": []}) if approvals is None else approvals)
+    state, paths = load_state(store)
+    if not paths:
+        return {"merged_shards": 0}
+    tasks = state["tasks"]
+    inherit_ready(tasks, prev_states)
+    store.commit([], {STATE_PATH: state, SERVING_PATH: build_serving(records, approved, tasks),
+                      PURGE_PATH: purge_report(records, tasks)}, f"swamedia: merge {len(paths)} shard(s)", deletes=paths)
+    c = Counter(t["status"] for t in tasks.values())
+    return {"merged_shards": len(paths), "task_counts": dict(c), "ready": sum(1 for t in tasks.values() if t.get("ready"))}
 
 
 # ---------- discovery ----------
@@ -119,7 +167,8 @@ def build_serving(records, approvals_ok, tasks):
         it = items.setdefault(rid, {"title": rec.get("title"), "dj": normalize_dj(rec.get("dj_dubber", "")),
                                     "type": rec.get("type"), "episodes": []})
         it["episodes"].append({"media_id": st.media_id(t["key"]), "season": t["season"], "episode": t["episode"],
-                               "part": t["part"], "path": t["path"]})  # path is SERVER-SIDE only
+                               "part": t["part"], "path": t["path"],
+                               **({"repo": t["repo"]} if t.get("repo") else {})})  # path is SERVER-SIDE only
     for it in items.values():
         it["episodes"].sort(key=lambda e: (e["season"] or 0, e["episode"] if e["episode"] is not None else 10**9, e["part"] or 0))
     return {"schema": 1, "items": items}
@@ -134,7 +183,7 @@ def purge_report(records, tasks):
 
 # ---------- convert ----------
 def run_convert(store, drive, records, approvals, workdir, *, kind="all", only_item_id=None, max_files=5,
-                batch_size=1, budget_seconds=340 * 60 - 1800, manual_retry=False, enabled=False, now_fn=st.now_utc):
+                batch_size=1, budget_seconds=340 * 60 - 1800, manual_retry=False, enabled=False, now_fn=st.now_utc, shard=None, prev_states=()):
     """Returns a sanitized report dict. Never downloads/uploads unless enabled AND approved."""
     rep = {"processed": 0, "uploaded": 0, "ready": 0, "failed": 0, "blocked": 0, "pending": 0, "problems": []}
     if not enabled:
@@ -143,8 +192,25 @@ def run_convert(store, drive, records, approvals, workdir, *, kind="all", only_i
     store.ensure_private()
     approved, problems = policy.approved_ids(records, store.load_json("approved_items.json", {"items": []}) if approvals is None else approvals)
     rep["problems"] += [f"approval {i}: {why}" for i, why in problems]
-    state = store.load_json(STATE_PATH, {"tasks": {}})
+    pending_deletes = []
+    if shard:  # parallel mode: read-only base + this shard's own file; writes ONLY the shard file
+        si, sn = shard
+        spath = shard_path(si, sn)
+        state = store.load_json(STATE_PATH, {"tasks": {}})
+        state["tasks"].update(store.load_json(spath, {"tasks": {}}).get("tasks", {}))
+    else:
+        state, pending_deletes = load_state(store)
     tasks = state["tasks"]
+    rep["inherited"] = inherit_ready(tasks, prev_states)
+
+    def mine(item_id):
+        return not shard or shard_of(item_id, shard[1]) == shard[0]
+
+    def payload():
+        if shard:
+            return {spath: {"shard": list(shard), "tasks": {k: v for k, v in tasks.items() if mine(v["item_id"])}}}
+        return {STATE_PATH: state, SERVING_PATH: build_serving(records, approved, tasks), PURGE_PATH: purge_report(records, tasks)}
+
     started = time.time()
     # Priorities: items that already have ready media come first (so new episodes of live series are found and
     # converted soon); other items are planned only until enough work is found for this run.
@@ -153,6 +219,8 @@ def run_convert(store, drive, records, approvals, workdir, *, kind="all", only_i
     found = 0
     for rid in order:
         rec = records[rid]
+        if not mine(rid):
+            continue
         if (kind != "all" and rec.get("type") != kind) or (only_item_id and rid != str(only_item_id)):
             continue
         if not only_item_id and rid not in ready_items and found >= max_files:
@@ -171,7 +239,7 @@ def run_convert(store, drive, records, approvals, workdir, *, kind="all", only_i
         for t in tasks.values():
             if t["status"] == "failed":
                 st.manual_retry(t)
-    todo = [t for t in tasks.values() if t["item_id"] in approved and st.eligible(t, now_fn())
+    todo = [t for t in tasks.values() if mine(t["item_id"]) and t["item_id"] in approved and st.eligible(t, now_fn())
             and (kind == "all" or records[t["item_id"]].get("type") == kind)
             and (not only_item_id or t["item_id"] == str(only_item_id)) and not (t["status"] == "uploaded" and t["ready"])]
     todo.sort(key=lambda t: 0 if t["item_id"] in ready_items else 1)  # stable: keeps file order inside each group
@@ -182,17 +250,21 @@ def run_convert(store, drive, records, approvals, workdir, *, kind="all", only_i
         if not batch:
             return
         try:
+            nonlocal pending_deletes
             for t, _ in batch:
                 t["status"] = "uploaded"  # provisional; rolled back below if commit fails
-            serving = build_serving(records, approved, {k: v for k, v in tasks.items()})
-            store.commit([(p, t["path"]) for t, p in batch], {STATE_PATH: state, SERVING_PATH: serving,
-                         PURGE_PATH: purge_report(records, tasks)}, f"swamedia: {len(batch)} file(s)")
+                if shard:
+                    t["ready"] = True  # commit is atomic (video + shard state), so ready is true iff it succeeds
+            store.commit([(p, t["path"]) for t, p in batch], payload(), f"swamedia: {len(batch)} file(s)", deletes=pending_deletes)
+            pending_deletes = []
             for t, p in batch:
-                t["ready"] = store.verify_remote(t["path"], os.path.getsize(p))
+                if not shard:
+                    t["ready"] = store.verify_remote(t["path"], os.path.getsize(p))
                 rep["uploaded"] += 1; rep["ready"] += int(t["ready"])
                 t["attempts"], t["reason"] = 0, None
                 os.remove(p)  # clean output only AFTER upload verified
-            store.commit([], {STATE_PATH: state, SERVING_PATH: build_serving(records, approved, tasks)}, "swamedia: mark ready")
+            if not shard:
+                store.commit([], {STATE_PATH: state, SERVING_PATH: build_serving(records, approved, tasks)}, "swamedia: mark ready")
         except Exception as e:  # upload failure != Drive failure
             for t, _ in batch:
                 st.mark_failed(t, f"upload: {type(e).__name__}", "network", now_fn(), stage="upload")
@@ -226,8 +298,7 @@ def run_convert(store, drive, records, approvals, workdir, *, kind="all", only_i
                 os.remove(src)
     flush()
     try:
-        store.commit([], {STATE_PATH: state, SERVING_PATH: build_serving(records, approved, tasks),
-                          PURGE_PATH: purge_report(records, tasks)}, "swamedia: checkpoint")
+        store.commit([], payload(), "swamedia: checkpoint", deletes=pending_deletes)
     except Exception as e:
         rep["problems"].append(f"checkpoint commit failed: {type(e).__name__}; pending tasks stay pending")
     pc = Counter(rep["problems"])

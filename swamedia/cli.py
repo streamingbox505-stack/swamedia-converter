@@ -66,6 +66,14 @@ def auto_approvals(records, blocklist):
     return {"items": items}, skipped
 
 
+def load_prev_states(store_cls, token):
+    """HF_PREV_REPOS="user/old1,user/old2" (oldest first): read-only; their ready videos are reused."""
+    out = []
+    for repo in [r.strip() for r in os.environ.get("HF_PREV_REPOS", "").split(",") if r.strip()]:
+        out.append((repo, pipeline.load_state(store_cls(repo, token))[0]["tasks"]))
+    return out
+
+
 def _write(out, name, obj):
     with open(os.path.join(out, name), "w", encoding="utf-8") as f:
         json.dump(obj, f, ensure_ascii=False, indent=1)
@@ -73,13 +81,15 @@ def _write(out, name, obj):
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mode", choices=["discover", "dry-run", "convert", "sync-d1"], default="discover")
+    ap.add_argument("--mode", choices=["discover", "dry-run", "convert", "sync-d1", "merge-shards"], default="discover")
     ap.add_argument("--kind", choices=["all", "movie", "series"], default="all")
     ap.add_argument("--only-item-id")
     ap.add_argument("--max-files", type=int, default=5)
     ap.add_argument("--approvals", help="local approved_items.json (else read from private HF dataset)")
     ap.add_argument("--auto-approve", action="store_true", help="approve every source_regular item not matching --blocklist (policy exclusions still win)")
     ap.add_argument("--blocklist", default="blocklist.txt")
+    ap.add_argument("--shard", help="I/N: parallel worker I of N (only items with id %% N == I; writes only its own state file)")
+    ap.add_argument("--batch-size", type=int, default=1, help="files per HF commit")
     ap.add_argument("--manual-retry", action="store_true")
     ap.add_argument("--out", default="out")
     ap.add_argument("--workdir", default="work")
@@ -103,6 +113,7 @@ def main(argv=None):
         approvals = auto if auto is not None else (json.load(open(a.approvals, encoding="utf-8")) if a.approvals else store.load_json("approved_items.json", {"items": []}))
         approved, _ = policy.approved_ids(records, approvals)
         tasks = store.load_json(pipeline.STATE_PATH, {"tasks": {}})["tasks"]
+        pipeline.inherit_ready(tasks, load_prev_states(HFStore, os.environ.get("HF_TOKEN", "")))
         stmts = d1.build_statements(records, decisions, approved, tasks, store.repo)
         d1.write_sql_file(stmts, os.path.join(a.workdir, "d1_sync.sql"))  # local only, contains links: NOT uploaded as artifact
         failures = []
@@ -113,6 +124,11 @@ def main(argv=None):
             open(os.path.join(a.out, "summary.md"), "w").write("\n".join(f"- {x}" for x in summary) + "\n")
             print("\n".join(summary))
             sys.exit(1)
+    elif a.mode == "merge-shards":
+        from .hf_state import HFStore
+        store = HFStore(os.environ.get("HF_REPO", ""), os.environ.get("HF_TOKEN", ""))
+        approvals = auto if auto is not None else (json.load(open(a.approvals, encoding="utf-8")) if a.approvals else None)
+        summary.append(f"merge-shards: {pipeline.merge_shards(store, records, approvals, load_prev_states(HFStore, os.environ.get('HF_TOKEN', '')))}")
     elif a.mode != "discover":
         approvals = auto if auto is not None else (json.load(open(a.approvals, encoding="utf-8")) if a.approvals else None)
         drive = _drive_client()
@@ -130,10 +146,19 @@ def main(argv=None):
         else:
             from .hf_state import HFStore
             store = HFStore(os.environ.get("HF_REPO", ""), os.environ.get("HF_TOKEN", ""))
+            shard = None
+            if a.shard:
+                try:
+                    si, sn = (int(x) for x in a.shard.split("/"))
+                    assert sn >= 1 and 0 <= si < sn
+                except Exception:
+                    sys.exit("BLOCKED: --shard must look like I/N with 0 <= I < N")
+                shard = (si, sn)
             rep = pipeline.run_convert(store, drive, records, approvals, os.path.join(a.workdir, "tmp"), kind=a.kind,
                                        only_item_id=a.only_item_id, max_files=a.max_files, manual_retry=a.manual_retry,
                                        enabled=os.environ.get("ENABLE_CONVERSION", "").lower() == "true",
-                                       budget_seconds=a.budget_minutes * 60)
+                                       budget_seconds=a.budget_minutes * 60, batch_size=a.batch_size, shard=shard,
+                                       prev_states=load_prev_states(HFStore, os.environ.get('HF_TOKEN', '')))
             _write(a.out, "convert_report.json", rep)
             summary.append(f"convert: {rep}")
     open(os.path.join(a.out, "summary.md"), "w").write("\n".join(f"- {s}" for s in summary) + "\n")
