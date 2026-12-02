@@ -33,7 +33,7 @@ def can_remux(v: dict, a: dict | None) -> bool:
 
 
 def build_cmd(src: str, dst: str, v: dict, a: dict | None, remux: bool) -> list[str]:
-    cmd = ["ffmpeg", "-y", "-v", "error", "-i", src, "-map", f"0:{v['index']}"]
+    cmd = ["ffmpeg", "-y", "-v", "error", "-fflags", "+genpts", "-i", src, "-map", f"0:{v['index']}"]
     if a is not None:
         cmd += ["-map", f"0:{a['index']}"]
     cmd += ["-sn", "-dn", "-map_metadata", "-1"]
@@ -44,6 +44,24 @@ def build_cmd(src: str, dst: str, v: dict, a: dict | None, remux: bool) -> list[
                 "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"]
         cmd += ["-c:a", "aac", "-b:a", "128k", "-ac", "2"] if a is not None else ["-an"]
     return cmd + ["-movflags", "+faststart", dst]
+
+
+def media_duration(info: dict) -> float:
+    """Prefer the real video stream's duration; container totals can be doubled by HE-AAC/SBR or bad headers."""
+    try:
+        v, _ = pick_streams(info)
+        d = float(v.get("duration") or 0)
+        if d <= 0:
+            tags = v.get("tags") or {}
+            t = tags.get("DURATION") or tags.get("duration")
+            if t:
+                h, m, sec = t.split(":")
+                d = int(h) * 3600 + int(m) * 60 + float(sec)
+        if d > 0:
+            return d
+    except (ConvertError, ValueError):
+        pass
+    return float(info.get("format", {}).get("duration") or 0)
 
 
 def convert(src: str, dst: str, timeout: int = 6 * 3600) -> dict:
@@ -57,7 +75,18 @@ def convert(src: str, dst: str, timeout: int = 6 * 3600) -> dict:
             r = subprocess.run(build_cmd(src, dst, v, a, False), capture_output=True, text=True, timeout=timeout)
         if r.returncode != 0:
             raise ConvertError("ffmpeg failed: " + r.stderr[-300:])
-    rep = validate_output(dst, src_duration=float(info.get("format", {}).get("duration") or 0), expect_audio=a is not None)
+    src_dur = media_duration(info)
+    try:
+        rep = validate_output(dst, src_duration=src_dur, expect_audio=a is not None)
+    except ConvertError as e:
+        if not remux or "drift" not in str(e):
+            raise
+        # copied streams kept broken timing -> re-encode with fresh timestamps and check again
+        remux = False
+        r = subprocess.run(build_cmd(src, dst, v, a, False), capture_output=True, text=True, timeout=timeout)
+        if r.returncode != 0:
+            raise ConvertError("ffmpeg failed: " + r.stderr[-300:])
+        rep = validate_output(dst, src_duration=src_dur, expect_audio=a is not None)
     rep.update(mode="remux" if remux else "transcode", source_has_audio=a is not None)
     return rep
 
@@ -87,7 +116,7 @@ def moov_before_mdat(path: str) -> bool:
 def validate_output(path: str, src_duration: float = 0, expect_audio: bool = True, tol: float = 2.0) -> dict:
     info = probe(path)
     v, a = pick_streams(info)
-    dur = float(info.get("format", {}).get("duration") or 0)
+    dur = media_duration(info)
     if dur <= 0:
         raise ConvertError("non-positive duration")
     if src_duration and abs(dur - src_duration) > max(tol, src_duration * 0.02):
