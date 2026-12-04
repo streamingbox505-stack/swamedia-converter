@@ -3,7 +3,7 @@ from __future__ import annotations
 import argparse, base64, json, os, sys
 from collections import Counter
 
-from . import pipeline, policy
+from . import episodes, pipeline, policy
 from .collector import PageCache, api_url, fetch_json
 
 
@@ -158,7 +158,8 @@ def main(argv=None):
                                        only_item_id=a.only_item_id, max_files=a.max_files, manual_retry=a.manual_retry,
                                        enabled=os.environ.get("ENABLE_CONVERSION", "").lower() == "true",
                                        budget_seconds=a.budget_minutes * 60, batch_size=a.batch_size, shard=shard,
-                                       prev_states=load_prev_states(HFStore, os.environ.get('HF_TOKEN', '')))
+                                       prev_states=load_prev_states(HFStore, os.environ.get('HF_TOKEN', '')),
+                                       detail_fetch=episodes.fetch_detail)
             _write(a.out, "convert_report.json", rep)
             summary.append(f"convert: {rep}")
     open(os.path.join(a.out, "summary.md"), "w").write("\n".join(f"- {s}" for s in summary) + "\n")
