@@ -132,9 +132,46 @@ def resolve_files(rec, drive):
     return list(files.values()), issues
 
 
-def plan_item(item_id, rec, drive):
+def add_detail_episodes(files, issues, detail):
+    """Merge public per-episode links from the detail page. Returns {file_id: episode_number} hints.
+    Locked cards (no public link) are recorded as issues only."""
+    hints, have = {}, {f.id for f in files}
+    for d in detail:
+        if d["file_id"] is None:
+            issues.append({"type": "locked_episode", "episode": d["episode"]})
+            continue
+        hints.setdefault(d["file_id"], d["episode"])
+    return hints, have
+
+
+def plan_item(item_id, rec, drive, detail=None):
+    """detail: optional list from episodes.parse_detail_page/fetch_detail for this item."""
     files, issues = resolve_files(rec, drive)
-    eps = [{"file_id": f.id, "episode": parse_episode(f.name)} for f in files]
+    hints = {}
+    if detail:
+        hints, have = add_detail_episodes(files, issues, detail)
+        for fid in hints:
+            if fid in have:
+                continue
+            try:
+                m = drive.get_meta(fid, None)
+            except DriveError as e:
+                issues.append({"type": e.kind, "ref": fid, "detail": str(e)})
+                continue
+            from .drive import is_media_candidate
+            if not is_media_candidate(m.get("name", ""), m.get("mimeType", "")):
+                continue
+            f = DriveFile(m["id"], m["name"], m["mimeType"], int(m["size"]) if m.get("size") else None,
+                          m.get("modifiedTime", ""), m.get("md5Checksum"), m.get("resourceKey"), ())
+            if policy.has_adult_marker(f.name):
+                f.status, f.reason = "excluded", "adult_marker_in_name_or_path"
+            files.append(f)
+    def _info(f):
+        e = parse_episode(f.name)
+        if e.status != "ok" and f.id in hints and e.reason in ("no_explicit_number", "ambiguous_range"):
+            return EpisodeInfo(episode=hints[f.id])  # number taken from the SwaMedia page card
+        return e
+    eps = [{"file_id": f.id, "episode": _info(f)} for f in files]
     conflicts = find_conflicts(eps)
     conflicted = {fid for c in conflicts for fid in c["file_ids"]}
     single_movie = rec.get("type") == "movie" and len([f for f in files if f.status == "candidate"]) == 1
@@ -183,7 +220,8 @@ def purge_report(records, tasks):
 
 # ---------- convert ----------
 def run_convert(store, drive, records, approvals, workdir, *, kind="all", only_item_id=None, max_files=5,
-                batch_size=1, budget_seconds=340 * 60 - 1800, manual_retry=False, enabled=False, now_fn=st.now_utc, shard=None, prev_states=()):
+                batch_size=1, budget_seconds=340 * 60 - 1800, manual_retry=False, enabled=False, now_fn=st.now_utc, shard=None, prev_states=(),
+                detail_fetch=None):
     """Returns a sanitized report dict. Never downloads/uploads unless enabled AND approved."""
     rep = {"processed": 0, "uploaded": 0, "ready": 0, "failed": 0, "blocked": 0, "pending": 0, "problems": []}
     if not enabled:
@@ -228,7 +266,13 @@ def run_convert(store, drive, records, approvals, workdir, *, kind="all", only_i
         if time.time() - started > budget_seconds * 0.4:
             rep["problems"].append("planning stopped early (time budget); remaining items planned next run")
             break
-        plan = plan_item(rid, rec, drive)
+        detail = None
+        if detail_fetch and rec.get("type") == "series":
+            try:
+                detail = detail_fetch(rid)
+            except Exception as e:  # page unavailable: fall back to the list record only
+                rep["problems"].append(f"item {rid}: detail page unavailable ({type(e).__name__})")
+        plan = plan_item(rid, rec, drive, detail)
         rep["problems"] += [f"item {rid}: {i['type']}" for i in plan["issues"] if i["type"] in {"permission", "quota", "unsupported_source"}]
         for t in plan["tasks"]:
             tasks[t["key"]] = st.merge_task(tasks.get(t["key"]), t)
