@@ -116,6 +116,95 @@ def extract_sources(rec: dict):
     return refs, unsupported
 
 
+EP_SOURCE_FIELDS = ("video_url", "video_url_2", "download_url", "download_url_2",
+                     "play_url_1", "play_url_2", "play_url_3")
+
+
+def details_url(item_id) -> str:
+    return f"https://{API_HOST}/api/app_api.php?action=details&id={item_id}"
+
+
+def fetch_details_json(item_id, session=None) -> dict:
+    """Allowlisted GET to app_api.php?action=details for ONE item id. This is the ONLY
+    way to see a series' full season/episode list, or a multi-part movie's parts --
+    get_movies.php (used by crawl_kind/api_url above, left untouched) only ever returns
+    a single link per item."""
+    url = details_url(item_id)
+    u = urlparse(url)
+    if u.hostname != API_HOST or not u.path.startswith("/api/app_api.php") or parse_qs(u.query).get("action") != ["details"]:
+        raise ValueError("URL not allowlisted")
+    import requests
+    r = (session or requests).get(url, timeout=60, headers={"User-Agent": "swamedia-converter/1.0"})
+    r.raise_for_status()
+    return r.json()
+
+
+class DetailsCache:
+    """Same idea as PageCache, keyed by item id instead of (kind, page)."""
+    def __init__(self, directory: str | None):
+        self.dir = directory
+        if directory:
+            os.makedirs(directory, exist_ok=True)
+
+    def get(self, item_id):
+        p = self.dir and os.path.join(self.dir, f"details-{item_id}.json")
+        return json.load(open(p, encoding="utf-8")) if p and os.path.exists(p) else None
+
+    def put(self, item_id, data):
+        if self.dir:
+            json.dump(data, open(os.path.join(self.dir, f"details-{item_id}.json"), "w", encoding="utf-8"), ensure_ascii=False)
+
+
+def _refs_from_record_fields(rec: dict, fields=EP_SOURCE_FIELDS):
+    """Like extract_sources() above, but against an arbitrary field set -- used for the
+    per-episode/per-part dicts inside an action=details response."""
+    refs, unsupported, seen = [], [], set()
+    for k in fields:
+        raw = rec.get(k)
+        if not raw:
+            continue
+        url = unwrap_url(str(raw))
+        host = urlparse(url).hostname
+        ref = parse_drive_url(url)
+        if ref:
+            if (ref.kind, ref.id) not in seen:
+                seen.add((ref.kind, ref.id)); refs.append(ref)
+        elif host != API_HOST:
+            unsupported.append({"field": k, "host": host or "invalid"})
+    return refs, unsupported
+
+
+def extract_episode_entries(details: dict):
+    """Flatten an action=details response into one entry per episode/part.
+
+    Deliberately never trusts `type`/`ep_count`/`parts_count`: confirmed on real items
+    (e.g. id=19377) that a record with type="movie", ep_count=0, parts_count=0 can still
+    carry its real "Part 1"/"Part 2" files inside movie.seasons[].episodes[]. So this only
+    looks at what movie.seasons[] and movie.parts[] actually contain, for ANY item.
+
+    Returns a list of {season, ep_num, title, refs, unsupported}. An empty list means
+    "action=details had nothing usable" -- the caller should fall back to the item's
+    single get_movies.php video_url/download_url, exactly as before.
+    """
+    movie = (details or {}).get("movie") or {}
+    out = []
+    for season in movie.get("seasons") or []:
+        snum = season.get("season_num")
+        for ep in season.get("episodes") or []:
+            refs, unsupported = _refs_from_record_fields(ep)
+            if not refs and not unsupported:
+                continue
+            out.append({"season": snum, "ep_num": ep.get("ep_num"), "title": ep.get("title") or "",
+                        "refs": refs, "unsupported": unsupported})
+    for i, part in enumerate(movie.get("parts") or [], start=1):
+        refs, unsupported = _refs_from_record_fields(part)
+        if not refs and not unsupported:
+            continue
+        out.append({"season": None, "ep_num": part.get("ep_num", i), "title": part.get("title") or f"Part {i}",
+                    "refs": refs, "unsupported": unsupported})
+    return out
+
+
 def folder_conflicts(records: dict) -> list[dict]:
     """Same Drive folder referenced by several items with different title/DJ => review conflict."""
     by = {}

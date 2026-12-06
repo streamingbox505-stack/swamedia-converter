@@ -3,12 +3,26 @@ from __future__ import annotations
 import argparse, base64, json, os, sys
 from collections import Counter
 
-from . import episodes, pipeline, policy
-from .collector import PageCache, api_url, fetch_json
+from . import pipeline, policy
+from .collector import PageCache, api_url, fetch_json, DetailsCache, fetch_details_json
 
 
 def _fetch_page(kind, page):
     return fetch_json(api_url(kind, page))
+
+
+def _make_fetch_details(cache_dir):
+    """action=details is fetched per-item (not per-page), so it gets its own on-disk cache
+    keyed by item id -- same idea as PageCache for the catalog pages."""
+    cache = DetailsCache(cache_dir)
+
+    def _fetch_details(item_id):
+        data = cache.get(item_id)
+        if data is None:
+            data = fetch_details_json(item_id)
+            cache.put(item_id, data)
+        return data
+    return _fetch_details
 
 
 def load_service_account(raw):
@@ -132,11 +146,12 @@ def main(argv=None):
     elif a.mode != "discover":
         approvals = auto if auto is not None else (json.load(open(a.approvals, encoding="utf-8")) if a.approvals else None)
         drive = _drive_client()
+        fetch_details = _make_fetch_details(os.path.join(a.workdir, "details"))
         if a.mode == "dry-run":
             if approvals is None:
                 sys.exit("dry-run needs --approvals approved_items.json")
             ok, problems = policy.approved_ids(records, approvals)
-            plans = [pipeline.plan_item(i, records[i], drive) for i in sorted(ok)
+            plans = [pipeline.plan_item(i, records[i], drive, fetch_details=fetch_details) for i in sorted(ok)
                      if not a.only_item_id or i == a.only_item_id][: a.max_files if a.only_item_id is None else None]
             c = Counter(t["status"] for p in plans for t in p["tasks"])
             _write(a.out, "dry_run_report.json", {"items": len(plans), "task_status": dict(c), "approval_problems": problems,
@@ -159,7 +174,7 @@ def main(argv=None):
                                        enabled=os.environ.get("ENABLE_CONVERSION", "").lower() == "true",
                                        budget_seconds=a.budget_minutes * 60, batch_size=a.batch_size, shard=shard,
                                        prev_states=load_prev_states(HFStore, os.environ.get('HF_TOKEN', '')),
-                                       detail_fetch=episodes.fetch_detail)
+                                       fetch_details=fetch_details)
             _write(a.out, "convert_report.json", rep)
             summary.append(f"convert: {rep}")
     open(os.path.join(a.out, "summary.md"), "w").write("\n".join(f"- {s}" for s in summary) + "\n")

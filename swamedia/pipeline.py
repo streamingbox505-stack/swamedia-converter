@@ -4,7 +4,7 @@ import json, os, shutil, time, zlib
 from collections import Counter
 
 from . import policy, state as st
-from .collector import crawl_kind, extract_sources, folder_conflicts
+from .collector import crawl_kind, extract_sources, folder_conflicts, extract_episode_entries
 from .converter import convert, ConvertError
 from .drive import DriveError, DriveFile, DriveRef, walk_folder
 from .naming import normalize_dj, parse_episode, sort_key, find_conflicts, EpisodeInfo
@@ -104,10 +104,86 @@ def discovery_report(records, decisions, stats, warnings, conflicts):
 
 
 # ---------- planning ----------
-def resolve_files(rec, drive):
-    """Return (files, issues) for an item: folders recursed, single files via metadata."""
+def episode_info_from_entry(entry) -> EpisodeInfo:
+    """Authoritative season/episode/part straight from action=details -- never a filename
+    guess. Only falls back to parsing the entry's own title text (e.g. "Part 2") when the
+    API gave no ep_num at all."""
+    season = entry.get("season")
+    ep_num = entry.get("ep_num")
+    try:
+        ep_num = int(ep_num) if ep_num is not None else None
+    except (TypeError, ValueError):
+        ep_num = None
+    if ep_num is not None:
+        return EpisodeInfo(season=season, episode=ep_num, part=None, status="ok")
+    parsed = parse_episode(entry.get("title") or "")
+    if parsed.status == "ok" and (parsed.episode is not None or parsed.part is not None):
+        if parsed.season is None:
+            parsed.season = season
+        return parsed
+    return EpisodeInfo(status="needs_review", reason="details_entry_missing_number")
+
+
+def resolve_episode_file(entry, drive):
+    """Resolve ONE action=details episode/part entry's own link(s) to a single DriveFile.
+    Mirrors the file/folder handling in resolve_files() below, scoped to one episode."""
+    issues = []
+    for ref in entry["refs"]:
+        try:
+            if ref.kind == "file":
+                m = drive.get_meta(ref.id, ref.resource_key)
+                if m.get("mimeType") == "application/vnd.google-apps.folder":
+                    ref = DriveRef("folder", ref.id, ref.resource_key)
+                else:
+                    from .drive import is_media_candidate
+                    if not is_media_candidate(m.get("name", ""), m.get("mimeType", "")):
+                        continue
+                    f = DriveFile(m["id"], m["name"], m["mimeType"], int(m["size"]) if m.get("size") else None,
+                                  m.get("modifiedTime", ""), m.get("md5Checksum"), m.get("resourceKey"), ())
+                    if policy.has_adult_marker(f.name):
+                        f.status, f.reason = "excluded", "adult_marker_in_name_or_path"
+                    return f, issues
+            fs, iss = walk_folder(ref, drive.list_page)
+            issues += iss
+            cand = [f for f in fs if f.status != "excluded"]
+            if len(cand) == 1:
+                return cand[0], issues
+            if len(cand) > 1:
+                issues.append({"type": "episode_ref_multi_file_folder", "ref": ref.id,
+                               "detail": f"{len(cand)} files; expected exactly one per episode/part entry"})
+        except DriveError as e:
+            issues.append({"type": e.kind, "ref": ref.id, "detail": str(e)})
+    return None, issues
+
+
+def resolve_files(rec, drive, *, item_id=None, fetch_details=None):
+    """Return (files, issues, ep_overrides) for an item: folders recursed, single files via
+    metadata, PLUS (when fetch_details is given) every episode/part action=details exposes.
+
+    ep_overrides: {file_id: EpisodeInfo} built straight from the API -- these files skip
+    filename-guessing entirely in plan_item(). Series with real season/episode breakdowns,
+    and multi-part movies (type="movie" but several Drive files), are both covered this way;
+    an item with nothing in action=details simply falls through to the original behaviour
+    (its get_movies.php video_url/download_url, exactly as before).
+    """
+    ep_overrides: dict = {}
+    files, issues = {}, []
+    if fetch_details is not None and item_id is not None:
+        try:
+            details = fetch_details(item_id)
+        except Exception as e:
+            details = None
+            issues.append({"type": "details_fetch_failed", "item_id": str(item_id), "detail": str(e)})
+        for entry in (extract_episode_entries(details) if details else []):
+            issues += [{"type": "unsupported_source", **u} for u in entry["unsupported"]]
+            f, iss = resolve_episode_file(entry, drive)
+            issues += iss
+            if f is None:
+                continue
+            files.setdefault(f.id, f)
+            ep_overrides[f.id] = episode_info_from_entry(entry)
     refs, unsupported = extract_sources(rec)
-    files, issues = {}, [{"type": "unsupported_source", **u} for u in unsupported]
+    issues += [{"type": "unsupported_source", **u} for u in unsupported]
     for ref in refs:
         try:
             if ref.kind == "file":
@@ -129,52 +205,16 @@ def resolve_files(rec, drive):
             issues += iss
         except DriveError as e:
             issues.append({"type": e.kind, "ref": ref.id, "detail": str(e)})
-    return list(files.values()), issues
+    return list(files.values()), issues, ep_overrides
 
 
-def add_detail_episodes(files, issues, detail):
-    """Merge public per-episode links from the detail page. Returns {file_id: episode_number} hints.
-    Locked cards (no public link) are recorded as issues only."""
-    hints, have = {}, {f.id for f in files}
-    for d in detail:
-        if d["file_id"] is None:
-            issues.append({"type": "locked_episode", "episode": d["episode"]})
-            continue
-        hints.setdefault(d["file_id"], d["episode"])
-    return hints, have
-
-
-def plan_item(item_id, rec, drive, detail=None):
-    """detail: optional list from episodes.parse_detail_page/fetch_detail for this item."""
-    files, issues = resolve_files(rec, drive)
-    hints = {}
-    if detail:
-        hints, have = add_detail_episodes(files, issues, detail)
-        for fid in hints:
-            if fid in have:
-                continue
-            try:
-                m = drive.get_meta(fid, None)
-            except DriveError as e:
-                issues.append({"type": e.kind, "ref": fid, "detail": str(e)})
-                continue
-            from .drive import is_media_candidate
-            if not is_media_candidate(m.get("name", ""), m.get("mimeType", "")):
-                continue
-            f = DriveFile(m["id"], m["name"], m["mimeType"], int(m["size"]) if m.get("size") else None,
-                          m.get("modifiedTime", ""), m.get("md5Checksum"), m.get("resourceKey"), ())
-            if policy.has_adult_marker(f.name):
-                f.status, f.reason = "excluded", "adult_marker_in_name_or_path"
-            files.append(f)
-    def _info(f):
-        e = parse_episode(f.name)
-        if e.status != "ok" and f.id in hints and e.reason in ("no_explicit_number", "ambiguous_range"):
-            return EpisodeInfo(episode=hints[f.id])  # number taken from the SwaMedia page card
-        return e
-    eps = [{"file_id": f.id, "episode": _info(f)} for f in files]
+def plan_item(item_id, rec, drive, fetch_details=None):
+    files, issues, ep_overrides = resolve_files(rec, drive, item_id=item_id, fetch_details=fetch_details)
+    eps = [{"file_id": f.id, "episode": ep_overrides.get(f.id) or parse_episode(f.name)} for f in files]
     conflicts = find_conflicts(eps)
     conflicted = {fid for c in conflicts for fid in c["file_ids"]}
-    single_movie = rec.get("type") == "movie" and len([f for f in files if f.status == "candidate"]) == 1
+    single_movie = (rec.get("type") == "movie" and len([f for f in files if f.status == "candidate"]) == 1
+                    and not ep_overrides)
     tasks = []
     for f, e in sorted(zip(files, [x["episode"] for x in eps]), key=lambda p: sort_key(p[1], p[0].name)):
         if f.status == "excluded":
@@ -220,8 +260,8 @@ def purge_report(records, tasks):
 
 # ---------- convert ----------
 def run_convert(store, drive, records, approvals, workdir, *, kind="all", only_item_id=None, max_files=5,
-                batch_size=1, budget_seconds=340 * 60 - 1800, manual_retry=False, enabled=False, now_fn=st.now_utc, shard=None, prev_states=(),
-                detail_fetch=None):
+                batch_size=1, budget_seconds=340 * 60 - 1800, manual_retry=False, enabled=False, now_fn=st.now_utc,
+                shard=None, prev_states=(), fetch_details=None):
     """Returns a sanitized report dict. Never downloads/uploads unless enabled AND approved."""
     rep = {"processed": 0, "uploaded": 0, "ready": 0, "failed": 0, "blocked": 0, "pending": 0, "problems": []}
     if not enabled:
@@ -266,13 +306,7 @@ def run_convert(store, drive, records, approvals, workdir, *, kind="all", only_i
         if time.time() - started > budget_seconds * 0.4:
             rep["problems"].append("planning stopped early (time budget); remaining items planned next run")
             break
-        detail = None
-        if detail_fetch and rec.get("type") == "series":
-            try:
-                detail = detail_fetch(rid)
-            except Exception as e:  # page unavailable: fall back to the list record only
-                rep["problems"].append(f"item {rid}: detail page unavailable ({type(e).__name__})")
-        plan = plan_item(rid, rec, drive, detail)
+        plan = plan_item(rid, rec, drive, fetch_details=fetch_details)
         rep["problems"] += [f"item {rid}: {i['type']}" for i in plan["issues"] if i["type"] in {"permission", "quota", "unsupported_source"}]
         for t in plan["tasks"]:
             tasks[t["key"]] = st.merge_task(tasks.get(t["key"]), t)
