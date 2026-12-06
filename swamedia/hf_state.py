@@ -67,3 +67,38 @@ class HFStore:
         self.ensure_private()
         infos = self.api.get_paths_info(self.repo, [path], repo_type="dataset")
         return bool(infos) and getattr(infos[0], "size", None) == size
+
+
+def repo_usage_bytes(repo: str, token: str, api=None) -> int:
+    """Total bytes currently committed to a private HF dataset repo (sum of every file's
+    size, via the repo's own file listing -- not local bookkeeping, so it's correct even
+    across several machines/CI runs writing to the same repo)."""
+    if api is None:
+        from huggingface_hub import HfApi
+        api = HfApi(token=token)
+    info = api.repo_info(repo, repo_type="dataset", files_metadata=True)
+    return sum((getattr(s, "size", None) or 0) for s in (info.siblings or []))
+
+
+class PoolFullError(RuntimeError):
+    pass
+
+
+def pick_active_repo(repos: list[str], token: str, max_bytes: int, usage_fn=repo_usage_bytes) -> tuple[str, list[str]]:
+    """repos: your configured HF dataset repo names, in fill order (e.g. HF_REPOS=
+    "user/swamedia-01,user/swamedia-02,user/swamedia-03"). Returns (active_repo, prev_repos):
+    the first repo with real headroom under max_bytes becomes where NEW files are written;
+    every other configured repo (earlier ones that filled up, and later ones not started yet)
+    is returned as read-only history, for inherit_ready() to recognize their ready videos and
+    never reconvert them.
+
+    Raises PoolFullError when every configured repo is at/over max_bytes -- that's the signal
+    to create one more private HF dataset repo and add its name to HF_REPOS.
+    """
+    for r in repos:
+        if usage_fn(r, token) < max_bytes:
+            return r, [x for x in repos if x != r]
+    raise PoolFullError(
+        f"All {len(repos)} HF_REPOS are at/over the {max_bytes} byte cap: {', '.join(repos)}. "
+        "Create a new PRIVATE HF dataset repo and add its name to HF_REPOS."
+    )

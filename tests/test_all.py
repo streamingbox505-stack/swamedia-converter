@@ -173,8 +173,8 @@ class StateTests(unittest.TestCase):
 
 
 class FakeStore:
-    def __init__(self, fail_commit=False):
-        self.files, self.json, self.fail = {}, {}, fail_commit
+    def __init__(self, fail_commit=False, repo="fake/repo"):
+        self.files, self.json, self.fail, self.repo = {}, {}, fail_commit, repo
     def ensure_private(self): pass
     def load_json(self, p, d): return json.loads(json.dumps(self.json[p])) if p in self.json else d
     def list_files(self, prefix): return sorted(k for k in self.json if k.startswith(prefix.rstrip("/") + "/"))

@@ -80,12 +80,49 @@ def auto_approvals(records, blocklist):
     return {"items": items}, skipped
 
 
-def load_prev_states(store_cls, token):
-    """HF_PREV_REPOS="user/old1,user/old2" (oldest first): read-only; their ready videos are reused."""
+def load_prev_states(store_cls, token, repos=None):
+    """repos, when given, overrides HF_PREV_REPOS (used by the HF_REPOS auto-rotation path
+    below, which already knows exactly which other repos are in the pool). Otherwise:
+    HF_PREV_REPOS="user/old1,user/old2" (oldest first): read-only; their ready videos are reused."""
+    if repos is None:
+        repos = [r.strip() for r in os.environ.get("HF_PREV_REPOS", "").split(",") if r.strip()]
     out = []
-    for repo in [r.strip() for r in os.environ.get("HF_PREV_REPOS", "").split(",") if r.strip()]:
+    for repo in repos:
         out.append((repo, pipeline.load_state(store_cls(repo, token))[0]["tasks"]))
     return out
+
+
+def resolve_hf_repos(token):
+    """Picks which HF dataset repo new files are written to, and which others are read-only
+    history -- so a nearly-full dataset repo stops being a manual chore.
+
+    HF_REPOS="user/swamedia-01,user/swamedia-02,..." (comma-separated, fill order): the first
+    repo with real headroom (checked against the repo's actual current size, via the HF API --
+    not a local counter) becomes the active write target; every other repo in the list is
+    treated as read-only history automatically (their ready videos are recognized and never
+    reconverted -- same mechanism as HF_PREV_REPOS, just automatic). HF_REPO_MAX_GB sets the
+    per-repo cap (default 300 GB; HF's own soft guidance for a single dataset repo).
+
+    When every repo in HF_REPOS is full, this exits with BLOCKED and tells you to add a new
+    one -- it will never silently keep writing to an over-full repo.
+
+    Falls back to the single HF_REPO (+ optional HF_PREV_REPOS) variables, unchanged, when
+    HF_REPOS isn't set at all -- existing single-repo setups need no changes.
+    """
+    repos_csv = os.environ.get("HF_REPOS", "").strip()
+    if not repos_csv:
+        return os.environ.get("HF_REPO", ""), None  # None => load_prev_states falls back to HF_PREV_REPOS itself
+    from .hf_state import pick_active_repo, PoolFullError
+    repos = [r.strip() for r in repos_csv.split(",") if r.strip()]
+    max_bytes = int(float(os.environ.get("HF_REPO_MAX_GB", "300")) * 1024 ** 3)
+    try:
+        active, prev = pick_active_repo(repos, token, max_bytes)
+    except PoolFullError as e:
+        sys.exit(f"BLOCKED: {e}")
+    manual_prev = [r.strip() for r in os.environ.get("HF_PREV_REPOS", "").split(",") if r.strip()]
+    prev += [r for r in manual_prev if r not in prev and r != active]
+    print(f"HF storage: writing to {active} ({len(prev)} other repo(s) in HF_REPOS kept read-only)", file=sys.stderr)
+    return active, prev
 
 
 def _write(out, name, obj):
@@ -120,14 +157,16 @@ def main(argv=None):
     if a.auto_approve:
         auto, skipped = auto_approvals(records, load_blocklist(a.blocklist))
         summary.append(f"auto-approve: approved={len(auto['items'])} blocklist_skipped={skipped}")
+    hf_token = os.environ.get("HF_TOKEN", "")
     if a.mode == "sync-d1":
         from . import d1
         from .hf_state import HFStore
-        store = HFStore(os.environ.get("HF_REPO", ""), os.environ.get("HF_TOKEN", ""))  # enforces PRIVATE
+        active_repo, prev_repos = resolve_hf_repos(hf_token)
+        store = HFStore(active_repo, hf_token)  # enforces PRIVATE
         approvals = auto if auto is not None else (json.load(open(a.approvals, encoding="utf-8")) if a.approvals else store.load_json("approved_items.json", {"items": []}))
         approved, _ = policy.approved_ids(records, approvals)
         tasks = store.load_json(pipeline.STATE_PATH, {"tasks": {}})["tasks"]
-        pipeline.inherit_ready(tasks, load_prev_states(HFStore, os.environ.get("HF_TOKEN", "")))
+        pipeline.inherit_ready(tasks, load_prev_states(HFStore, hf_token, repos=prev_repos))
         stmts = d1.build_statements(records, decisions, approved, tasks, store.repo)
         d1.write_sql_file(stmts, os.path.join(a.workdir, "d1_sync.sql"))  # local only, contains links: NOT uploaded as artifact
         failures = []
@@ -140,9 +179,10 @@ def main(argv=None):
             sys.exit(1)
     elif a.mode == "merge-shards":
         from .hf_state import HFStore
-        store = HFStore(os.environ.get("HF_REPO", ""), os.environ.get("HF_TOKEN", ""))
+        active_repo, prev_repos = resolve_hf_repos(hf_token)
+        store = HFStore(active_repo, hf_token)
         approvals = auto if auto is not None else (json.load(open(a.approvals, encoding="utf-8")) if a.approvals else None)
-        summary.append(f"merge-shards: {pipeline.merge_shards(store, records, approvals, load_prev_states(HFStore, os.environ.get('HF_TOKEN', '')))}")
+        summary.append(f"merge-shards: {pipeline.merge_shards(store, records, approvals, load_prev_states(HFStore, hf_token, repos=prev_repos))}")
     elif a.mode != "discover":
         approvals = auto if auto is not None else (json.load(open(a.approvals, encoding="utf-8")) if a.approvals else None)
         drive = _drive_client()
@@ -160,7 +200,8 @@ def main(argv=None):
             summary.append(f"dry-run items={len(plans)} tasks={dict(c)}")
         else:
             from .hf_state import HFStore
-            store = HFStore(os.environ.get("HF_REPO", ""), os.environ.get("HF_TOKEN", ""))
+            active_repo, prev_repos = resolve_hf_repos(hf_token)
+            store = HFStore(active_repo, hf_token)
             shard = None
             if a.shard:
                 try:
@@ -173,7 +214,7 @@ def main(argv=None):
                                        only_item_id=a.only_item_id, max_files=a.max_files, manual_retry=a.manual_retry,
                                        enabled=os.environ.get("ENABLE_CONVERSION", "").lower() == "true",
                                        budget_seconds=a.budget_minutes * 60, batch_size=a.batch_size, shard=shard,
-                                       prev_states=load_prev_states(HFStore, os.environ.get('HF_TOKEN', '')),
+                                       prev_states=load_prev_states(HFStore, hf_token, repos=prev_repos),
                                        fetch_details=fetch_details)
             _write(a.out, "convert_report.json", rep)
             summary.append(f"convert: {rep}")

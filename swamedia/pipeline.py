@@ -360,6 +360,8 @@ def run_convert(store, drive, records, approvals, workdir, *, kind="all", only_i
             nonlocal pending_deletes
             for t, _ in batch:
                 t["status"] = "uploaded"  # provisional; rolled back below if commit fails
+                t["repo"] = store.repo  # record WHERE it actually landed -- never rely on a
+                                         # possibly-different "active" repo read later at sync-d1 time
                 if shard:
                     t["ready"] = True  # commit is atomic (video + shard state), so ready is true iff it succeeds
             store.commit([(p, t["path"]) for t, p in batch], payload(), f"swamedia: {len(batch)} file(s)", deletes=pending_deletes)
