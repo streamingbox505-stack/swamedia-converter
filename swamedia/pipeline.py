@@ -158,30 +158,59 @@ def resolve_episode_file(entry, drive):
 
 def resolve_files(rec, drive, *, item_id=None, fetch_details=None):
     """Return (files, issues, ep_overrides) for an item: folders recursed, single files via
-    metadata, PLUS (when fetch_details is given) every episode/part action=details exposes.
+    metadata, PLUS (when fetch_details is given) every episode/part it exposes.
 
-    ep_overrides: {file_id: EpisodeInfo} built straight from the API -- these files skip
+    fetch_details accepts two shapes:
+      - a callable(item_id) -> action=details JSON (the original shape; entries come from
+        extract_episode_entries() with season/ep_num/refs/unsupported).
+      - a list already parsed by swamedia.episodes.parse_detail_page() -- each entry is
+        {episode, file_id, resource_key, locked}, one per episode card on the series'
+        details.php page. A locked=True entry has no public Drive link (a VIP/premium card):
+        its lock is never bypassed, it's only reported via a "locked_episode" issue so review
+        knows that episode is missing on purpose, not by a bug.
+
+    ep_overrides: {file_id: EpisodeInfo} built straight from this data -- these files skip
     filename-guessing entirely in plan_item(). Series with real season/episode breakdowns,
     and multi-part movies (type="movie" but several Drive files), are both covered this way;
-    an item with nothing in action=details simply falls through to the original behaviour
-    (its get_movies.php video_url/download_url, exactly as before).
+    an item with nothing usable in either source simply falls through to the original
+    behaviour (its get_movies.php video_url/download_url, exactly as before).
     """
     ep_overrides: dict = {}
     files, issues = {}, []
     if fetch_details is not None and item_id is not None:
-        try:
-            details = fetch_details(item_id)
-        except Exception as e:
-            details = None
-            issues.append({"type": "details_fetch_failed", "item_id": str(item_id), "detail": str(e)})
-        for entry in (extract_episode_entries(details) if details else []):
-            issues += [{"type": "unsupported_source", **u} for u in entry["unsupported"]]
-            f, iss = resolve_episode_file(entry, drive)
-            issues += iss
-            if f is None:
-                continue
-            files.setdefault(f.id, f)
-            ep_overrides[f.id] = episode_info_from_entry(entry)
+        if callable(fetch_details):
+            try:
+                details = fetch_details(item_id)
+            except Exception as e:
+                details = None
+                issues.append({"type": "details_fetch_failed", "item_id": str(item_id), "detail": str(e)})
+            for entry in (extract_episode_entries(details) if details else []):
+                issues += [{"type": "unsupported_source", **u} for u in entry["unsupported"]]
+                f, iss = resolve_episode_file(entry, drive)
+                issues += iss
+                if f is None:
+                    continue
+                files.setdefault(f.id, f)
+                ep_overrides[f.id] = episode_info_from_entry(entry)
+        else:
+            for entry in fetch_details:
+                if entry.get("locked") or not entry.get("file_id"):
+                    issues.append({"type": "locked_episode", "episode": entry.get("episode")})
+                    continue
+                try:
+                    m = drive.get_meta(entry["file_id"], entry.get("resource_key"))
+                except DriveError as e:
+                    issues.append({"type": e.kind, "ref": entry["file_id"], "detail": str(e)})
+                    continue
+                from .drive import is_media_candidate
+                if not is_media_candidate(m.get("name", ""), m.get("mimeType", "")):
+                    continue
+                f = DriveFile(m["id"], m["name"], m["mimeType"], int(m["size"]) if m.get("size") else None,
+                              m.get("modifiedTime", ""), m.get("md5Checksum"), m.get("resourceKey"), ())
+                if policy.has_adult_marker(f.name):
+                    f.status, f.reason = "excluded", "adult_marker_in_name_or_path"
+                files.setdefault(f.id, f)
+                ep_overrides[f.id] = EpisodeInfo(season=None, episode=entry.get("episode"), part=None, status="ok")
     refs, unsupported = extract_sources(rec)
     issues += [{"type": "unsupported_source", **u} for u in unsupported]
     for ref in refs:

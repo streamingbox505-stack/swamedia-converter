@@ -26,6 +26,23 @@ def pick_streams(info: dict):
     return v, a
 
 
+def media_duration(info: dict) -> float:
+    """Real media duration for drift-checking a convert. ffprobe's top-level format.duration
+    can be wrong for some containers (e.g. doubled when audio/video streams were concatenated
+    or badly muxed, so the container reports close to the sum of both instead of the actual
+    playback length) -- the video stream's own reported duration is the one that reflects real
+    playback length, so prefer it whenever ffprobe gives us one and only fall back to the
+    container's duration when the video stream doesn't report its own."""
+    for v in (s for s in info.get("streams") or [] if s.get("codec_type") == "video"):
+        d = v.get("duration")
+        if d not in (None, "", "N/A"):
+            try:
+                return float(d)
+            except (TypeError, ValueError):
+                pass
+    return float((info.get("format") or {}).get("duration") or 0)
+
+
 def can_remux(v: dict, a: dict | None) -> bool:
     return (v.get("codec_name") == "h264" and v.get("pix_fmt") == "yuv420p"
             and int(v.get("width") or 1) % 2 == 0 and int(v.get("height") or 1) % 2 == 0
@@ -57,7 +74,7 @@ def convert(src: str, dst: str, timeout: int = 6 * 3600) -> dict:
             r = subprocess.run(build_cmd(src, dst, v, a, False), capture_output=True, text=True, timeout=timeout)
         if r.returncode != 0:
             raise ConvertError("ffmpeg failed: " + r.stderr[-300:])
-    rep = validate_output(dst, src_duration=float(info.get("format", {}).get("duration") or 0), expect_audio=a is not None)
+    rep = validate_output(dst, src_duration=media_duration(info), expect_audio=a is not None)
     rep.update(mode="remux" if remux else "transcode", source_has_audio=a is not None)
     return rep
 
@@ -87,7 +104,7 @@ def moov_before_mdat(path: str) -> bool:
 def validate_output(path: str, src_duration: float = 0, expect_audio: bool = True, tol: float = 2.0) -> dict:
     info = probe(path)
     v, a = pick_streams(info)
-    dur = float(info.get("format", {}).get("duration") or 0)
+    dur = media_duration(info)
     if dur <= 0:
         raise ConvertError("non-positive duration")
     if src_duration and abs(dur - src_duration) > max(tol, src_duration * 0.02):
