@@ -167,6 +167,12 @@ def main(argv=None):
         approved, _ = policy.approved_ids(records, approvals)
         tasks = store.load_json(pipeline.STATE_PATH, {"tasks": {}})["tasks"]
         pipeline.inherit_ready(tasks, load_prev_states(HFStore, hf_token, repos=prev_repos))
+        # Also refresh the HF-hosted catalog JSON here, not just D1: the content-api Worker can
+        # read manifest/serving.json straight from HF (cheap, cacheable) instead of querying D1
+        # on every request, which is what was burning through the D1 daily quota. D1 stays the
+        # system of record for the admin/import tooling; HF becomes the read path the app uses.
+        store.commit([], {pipeline.SERVING_PATH: pipeline.build_serving(records, approved, tasks)},
+                     "swamedia: refresh serving.json (sync-d1)")
         stmts = d1.build_statements(records, decisions, approved, tasks, store.repo)
         d1.write_sql_file(stmts, os.path.join(a.workdir, "d1_sync.sql"))  # local only, contains links: NOT uploaded as artifact
         failures = []
