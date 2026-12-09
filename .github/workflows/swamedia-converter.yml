@@ -56,6 +56,10 @@ jobs:
           HF_REPO: ${{ vars.HF_REPO }}
           HF_ALLOW_PUBLIC: ${{ vars.HF_ALLOW_PUBLIC }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_REPOS: ${{ vars.HF_REPOS }}
+          HF_REPO_MAX_GB: ${{ vars.HF_REPO_MAX_GB }}
+          HF_PREV_REPOS: ${{ vars.HF_PREV_REPOS }}
+          HF_TOKENS: ${{ secrets.HF_TOKENS }}
           GDRIVE_SERVICE_ACCOUNT_JSON: ${{ secrets.GDRIVE_SERVICE_ACCOUNT_JSON }}
           ENABLE_CONVERSION: ${{ vars.ENABLE_CONVERSION }}
           CF_ACCOUNT_ID: ${{ vars.CF_ACCOUNT_ID }}

@@ -84,19 +84,21 @@ class PoolFullError(RuntimeError):
     pass
 
 
-def pick_active_repo(repos: list[str], token: str, max_bytes: int, usage_fn=repo_usage_bytes) -> tuple[str, list[str]]:
+def pick_active_repo(repos: list[str], tokens: dict, max_bytes: int, usage_fn=repo_usage_bytes) -> tuple[str, list[str]]:
     """repos: your configured HF dataset repo names, in fill order (e.g. HF_REPOS=
-    "user/swamedia-01,user/swamedia-02,user/swamedia-03"). Returns (active_repo, prev_repos):
-    the first repo with real headroom under max_bytes becomes where NEW files are written;
-    every other configured repo (earlier ones that filled up, and later ones not started yet)
-    is returned as read-only history, for inherit_ready() to recognize their ready videos and
-    never reconvert them.
+    "user/swamedia-01,other-user/swamedia-02"). tokens: {repo: token} -- lets repos live under
+    DIFFERENT HF accounts, each checked with its own token (see HF_TOKENS in cli.resolve_hf_repos).
+    Returns (active_repo, prev_repos): the first repo with real headroom under max_bytes becomes
+    where NEW files are written; every other configured repo (earlier ones that filled up, and
+    later ones not started yet) is returned as read-only history, for inherit_ready() to recognize
+    their ready videos and never reconvert them.
 
     Raises PoolFullError when every configured repo is at/over max_bytes -- that's the signal
-    to create one more private HF dataset repo and add its name to HF_REPOS.
+    to create one more private HF dataset repo and add its name (and token, if a new account) to
+    HF_REPOS/HF_TOKENS.
     """
     for r in repos:
-        if usage_fn(r, token) < max_bytes:
+        if usage_fn(r, tokens[r]) < max_bytes:
             return r, [x for x in repos if x != r]
     raise PoolFullError(
         f"All {len(repos)} HF_REPOS are at/over the {max_bytes} byte cap: {', '.join(repos)}. "
