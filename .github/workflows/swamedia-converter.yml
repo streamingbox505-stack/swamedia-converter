@@ -39,6 +39,8 @@ jobs:
         env:
           HF_REPO: ${{ vars.HF_REPO }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_REPOS: ${{ vars.HF_REPOS }}
+          HF_TOKENS: ${{ secrets.HF_TOKENS }}
           GDRIVE_SERVICE_ACCOUNT_JSON: ${{ secrets.GDRIVE_SERVICE_ACCOUNT_JSON }}
           CF_ACCOUNT_ID: ${{ vars.CF_ACCOUNT_ID }}
           D1_DATABASE_ID: ${{ vars.D1_DATABASE_ID }}
@@ -46,10 +48,15 @@ jobs:
           IN_MODE: ${{ inputs.mode }}
         run: |
           need() { for v in "$@"; do [ -n "${!v}" ] || { echo "::error::missing $v"; exit 1; }; done; }
+          # HF_REPO/HF_TOKEN (single repo) OR HF_REPOS/HF_TOKENS (multi-repo pool) -- either is fine.
+          need_hf() {
+            { [ -n "$HF_REPO" ] || [ -n "$HF_REPOS" ]; } || { echo "::error::missing HF_REPO or HF_REPOS"; exit 1; }
+            { [ -n "$HF_TOKEN" ] || [ -n "$HF_TOKENS" ]; } || { echo "::error::missing HF_TOKEN or HF_TOKENS"; exit 1; }
+          }
           case "$IN_MODE" in
-            sync-d1)  need HF_REPO HF_TOKEN CF_ACCOUNT_ID D1_DATABASE_ID CF_API_TOKEN ;;
+            sync-d1)  need CF_ACCOUNT_ID D1_DATABASE_ID CF_API_TOKEN; need_hf ;;
             dry-run)  need GDRIVE_SERVICE_ACCOUNT_JSON ;;
-            convert)  need GDRIVE_SERVICE_ACCOUNT_JSON HF_REPO HF_TOKEN ;;
+            convert)  need GDRIVE_SERVICE_ACCOUNT_JSON; need_hf ;;
           esac
       - name: Run
         env:

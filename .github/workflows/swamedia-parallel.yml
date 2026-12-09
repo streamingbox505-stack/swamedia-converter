@@ -65,7 +65,10 @@ jobs:
           IN_BUDGET: ${{ inputs.budget_minutes }}
         run: |
           need() { for v in "$@"; do [ -n "${!v}" ] || { echo "::error::missing $v"; exit 1; }; done; }
-          need GDRIVE_SERVICE_ACCOUNT_JSON HF_REPO HF_TOKEN
+          # HF_REPO/HF_TOKEN (single repo) OR HF_REPOS/HF_TOKENS (multi-repo pool) -- either is fine.
+          need GDRIVE_SERVICE_ACCOUNT_JSON
+          { [ -n "$HF_REPO" ] || [ -n "$HF_REPOS" ]; } || { echo "::error::missing HF_REPO or HF_REPOS"; exit 1; }
+          { [ -n "$HF_TOKEN" ] || [ -n "$HF_TOKENS" ]; } || { echo "::error::missing HF_TOKEN or HF_TOKENS"; exit 1; }
           args=(--mode convert --kind "$IN_KIND" --max-files "$IN_MAX" --budget-minutes "$IN_BUDGET" --shard "$SHARD/$N" --batch-size 3)
           if [ "$AUTO_APPROVE" = "true" ]; then args+=(--auto-approve); elif [ -f approved_items.json ]; then args+=(--approvals approved_items.json); fi
           python -m swamedia.cli "${args[@]}"
