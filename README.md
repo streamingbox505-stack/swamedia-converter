@@ -10,9 +10,9 @@ Converter tofauti na ya Absalom/Ngwele (haigusi app ya sasa). **Haipo** payment/
 3. Tengeneza dataset private HF mwenyewe. Kama ni public, kazi **inasimama** na haibadilishi chochote.
 
 ## 2. Hatua (usiruke)
-1. **discover** (Actions → swamedia-converter → mode=discover). Inasoma API ya orodha tu; haidownload. Pata artifact `review_manifest.json` + `discovery_report.json`. Linganisha `reported_total` na `collected`; pengo likiwepo ni warning, usiseme "zote zimepatikana".
+1. **discover** (Actions → swamedia-converter → mode=discover). Inasoma app_api.php (catalog, Bongo na details za kila item); haidownload. Pata artifact `review_manifest.json` + `discovery_report.json`. Linganisha `reported_total` na `collected`; pengo likiwepo ni warning, usiseme "zote zimepatikana".
 2. Mmiliki anahakiki items, kisha anaunda `approved_items.json` kwenye root ya repo (angalia `schemas/approved_items.example.json`; nakili `source_version` kutoka review manifest). Metadata ikibadilika, idhini inakuwa batili na item inarudi review.
-3. **dry-run** (inahitaji Drive credentials): inatembelea folders na kutoa idadi ya tasks (`approved`/`needs_review`/`excluded`), conflicts, permission_denied. Hakuna download.
+3. **dry-run** (Drive credentials zinahitajika kwa vyanzo vya Drive tu): inatembelea folders na kutoa idadi ya tasks (`approved`/`needs_review`/`excluded`), conflicts, permission_denied. Hakuna download.
 4. Weka `ENABLE_CONVERSION=true`, kisha **convert** na `only_item_id=<id>` `max_files=1`. Hakiki read-back ya faili kwenye HF + playback ya byte-range. Ndipo ufanye `max_files=5`.
 
 ## 3. Sheria za maudhui (fail closed)
@@ -29,8 +29,11 @@ python -m swamedia.cli --mode discover --out out
 ```
 
 ## 6. Mapungufu yanayojulikana
-- Endpoint ya episodes za SwaMedia haijathibitishwa; tunategemea Drive folders. Episodes za details-page (`.episode-card`) hazijaunganishwa bado.
-- Links zisizo Google Drive → `unsupported_source` (hakuna kujaribu kuzifungua).
+- Catalog hutumia `app_api.php` (home, movies, series na search); `action=details&id=...` huvutwa kwa kila item, hata movie yenye counts sifuri. Seasons, episodes na parts zote huhifadhiwa kwenye `manifest/catalog.json` ya mmiliki/server pekee; usiiweke kwenye artifact ya public.
+- `manifest/serving.json` huonyesha vipande vilivyomaliza conversion tu, pamoja na title, season label na duration. Repository hii ni converter; vitufe vya play/download vya app ya watazamaji havipo hapa.
+- MP4 ya HTTPS inaruhusiwa kwa `swamedia.co.tz` tu kwa default. Ongeza hosts halali za CDN kwenye GitHub Variable `SWAMEDIA_MP4_HOSTS` (comma-separated, exact hosts). Hakuna proxy, DRM extraction, cookies wala kujaribu kupita `can_access=false`.
+- Ikiwa episodes/parts zipo lakini source haipatikani, item hairudi kwenye kiungo cha kipande cha kwanza. Fallback hutokea tu collections zikiwa tupu, kwa viungo vya details yenyewe.
+- Viungo visivyo Drive wala direct MP4 iliyoruhusiwa huwekwa kwenye review; havipakuliwi.
 - `age_rating=16+` kwa rekodi zote inaweza kuwa default; ndiyo maana review ya mmiliki ni lazima.
 - Faili za video kubwa sana: runner ya GitHub ina diski ndogo; disk guard itakataa faili isiyotosha.
 

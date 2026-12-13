@@ -4,7 +4,7 @@ import argparse, base64, json, os, sys
 from collections import Counter
 
 from . import pipeline, policy
-from .collector import PageCache, api_url, fetch_json, DetailsCache, fetch_details_json
+from .collector import build_catalog, PageCache, api_url, fetch_json, DetailsCache, fetch_details_json
 
 
 def _fetch_page(kind, page):
@@ -172,7 +172,8 @@ def main(argv=None):
     a = ap.parse_args(argv)
     os.makedirs(a.out, exist_ok=True)
     kinds = ("movie", "series") if a.kind == "all" else (a.kind,)
-    records, decisions, stats, warnings, conflicts = pipeline.discover(_fetch_page, PageCache(os.path.join(a.workdir, "pages")), kinds)
+    records, decisions, stats, warnings, conflicts = pipeline.discover(_fetch_page, PageCache(os.path.join(a.workdir, "pages")), kinds,
+        fetch_home=lambda: fetch_json(api_url()), fetch_details=_make_fetch_details(os.path.join(a.workdir, "details")))
     report = pipeline.discovery_report(records, decisions, stats, warnings, conflicts)
     _write(a.out, "discovery_report.json", report)
     _write(a.out, "review_manifest.json", pipeline.review_manifest(records, decisions, conflicts))
@@ -195,7 +196,7 @@ def main(argv=None):
         # read manifest/serving.json straight from HF (cheap, cacheable) instead of querying D1
         # on every request, which is what was burning through the D1 daily quota. D1 stays the
         # system of record for the admin/import tooling; HF becomes the read path the app uses.
-        store.commit([], {pipeline.SERVING_PATH: pipeline.build_serving(records, approved, tasks)},
+        store.commit([], {"manifest/catalog.json": build_catalog(records), pipeline.SERVING_PATH: pipeline.build_serving(records, approved, tasks)},
                      "swamedia: refresh serving.json (sync-d1)")
         stmts = d1.build_statements(records, decisions, approved, tasks, store.repo)
         d1.write_sql_file(stmts, os.path.join(a.workdir, "d1_sync.sql"))  # local only, contains links: NOT uploaded as artifact
@@ -215,7 +216,13 @@ def main(argv=None):
         summary.append(f"merge-shards: {pipeline.merge_shards(store, records, approvals, load_prev_states(HFStore, hf_token, repos=prev_repos, repo_tokens=repo_tokens))}")
     elif a.mode != "discover":
         approvals = auto if auto is not None else (json.load(open(a.approvals, encoding="utf-8")) if a.approvals else None)
-        drive = _drive_client()
+        class LazyDrive:
+            client = None
+            def __getattr__(self, name):
+                if self.client is None:
+                    self.client = _drive_client()
+                return getattr(self.client, name)
+        drive = LazyDrive()
         fetch_details = _make_fetch_details(os.path.join(a.workdir, "details"))
         if a.mode == "dry-run":
             if approvals is None:

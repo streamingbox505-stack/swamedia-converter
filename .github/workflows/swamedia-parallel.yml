@@ -56,6 +56,7 @@ jobs:
           HF_REPO_MAX_GB: ${{ vars.HF_REPO_MAX_GB }}
           HF_TOKENS: ${{ secrets.HF_TOKENS }}
           GDRIVE_SERVICE_ACCOUNT_JSON: ${{ secrets.GDRIVE_SERVICE_ACCOUNT_JSON }}
+          SWAMEDIA_MP4_HOSTS: ${{ vars.SWAMEDIA_MP4_HOSTS }}
           ENABLE_CONVERSION: ${{ vars.ENABLE_CONVERSION }}
           AUTO_APPROVE: ${{ vars.AUTO_APPROVE }}
           SHARD: ${{ matrix.shard }}
@@ -66,7 +67,7 @@ jobs:
         run: |
           need() { for v in "$@"; do [ -n "${!v}" ] || { echo "::error::missing $v"; exit 1; }; done; }
           # HF_REPO/HF_TOKEN (single repo) OR HF_REPOS/HF_TOKENS (multi-repo pool) -- either is fine.
-          need GDRIVE_SERVICE_ACCOUNT_JSON
+          # Drive credentials are checked lazily, only for Drive sources.
           { [ -n "$HF_REPO" ] || [ -n "$HF_REPOS" ]; } || { echo "::error::missing HF_REPO or HF_REPOS"; exit 1; }
           { [ -n "$HF_TOKEN" ] || [ -n "$HF_TOKENS" ]; } || { echo "::error::missing HF_TOKEN or HF_TOKENS"; exit 1; }
           args=(--mode convert --kind "$IN_KIND" --max-files "$IN_MAX" --budget-minutes "$IN_BUDGET" --shard "$SHARD/$N" --batch-size 3)

@@ -51,7 +51,7 @@ movie_parts_details = {
 }
 
 # ---- plain movie: no details worth using -> falls back to get_movies.php single link ----
-empty_details = {"movie": {"seasons": [], "parts": []}}
+empty_details = {"movie": {"seasons": [], "parts": [], "video_url": drive_file_url("ep1drv")}}
 
 
 def fake_meta_for(file_id, name):
