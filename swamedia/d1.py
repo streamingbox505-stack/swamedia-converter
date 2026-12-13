@@ -2,7 +2,7 @@
 from __future__ import annotations
 import os, re
 from . import policy
-from .collector import extract_sources, access_denied
+from .collector import extract_sources
 from .naming import normalize_dj
 from .state import now_utc, iso
 
@@ -43,8 +43,6 @@ def build_statements(records, decisions, approved, tasks, hf_repo):
                                   "approved": int(rid in approved and d.status == "source_regular"),
                                   "source_version": policy.source_version(rec), "updated_at": ts}, ik))
         for ref in extract_sources(rec)[0]:
-            if ref.kind == "mp4":
-                continue
             url = f"https://drive.google.com/drive/folders/{ref.id}" if ref.kind == "folder" else f"https://drive.google.com/file/d/{ref.id}/view"
             out.append(_ins("source_folders", {"item_id": rid, "drive_kind": ref.kind, "drive_id": ref.id, "drive_url": url},
                             ["item_id", "drive_kind", "drive_id", "drive_url"]))
@@ -59,12 +57,8 @@ def build_statements(records, decisions, approved, tasks, hf_repo):
         out.append(_ins("media", {"media_id": media_id(t["key"]), "item_id": rid, "drive_file_id": t["file_id"],
                                   "original_name": t["original_name"], "season": t["season"], "episode": t["episode"],
                                   "part": t["part"], "hf_repo": t.get("repo") or hf_repo, "hf_folder": f"videos/swamedia/{rid}/",
-                                  "hf_path": t["path"], "status": t["status"], "ready": int(bool(t.get("ready")) and not access_denied(records[rid].get("can_access")) and not records[rid].get("_details_failed")),
+                                  "hf_path": t["path"], "status": t["status"], "ready": int(bool(t.get("ready"))),
                                   "duration": info.get("duration"), "size": info.get("size"), "updated_at": ts}, mk))
-    # Locked/missing details must also revoke readiness inherited from earlier runs.
-    for rid, rec in records.items():
-        if access_denied(rec.get("can_access")) or rec.get("_details_failed"):
-            out.append(f"UPDATE media SET ready=0, status='needs_review' WHERE item_id={lit(rid)};")
     # excluded items: also remove any media rows from serving
     for rid, d in decisions.items():
         if d.status == "excluded":

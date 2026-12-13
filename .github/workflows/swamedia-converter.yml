@@ -55,8 +55,8 @@ jobs:
           }
           case "$IN_MODE" in
             sync-d1)  need CF_ACCOUNT_ID D1_DATABASE_ID CF_API_TOKEN; need_hf ;;
-            dry-run)  : ;;  # Drive credentials are checked lazily, only for Drive sources.
-            convert)  need_hf ;;
+            dry-run)  need GDRIVE_SERVICE_ACCOUNT_JSON ;;
+            convert)  need GDRIVE_SERVICE_ACCOUNT_JSON; need_hf ;;
           esac
       - name: Run
         env:
@@ -68,7 +68,6 @@ jobs:
           HF_PREV_REPOS: ${{ vars.HF_PREV_REPOS }}
           HF_TOKENS: ${{ secrets.HF_TOKENS }}
           GDRIVE_SERVICE_ACCOUNT_JSON: ${{ secrets.GDRIVE_SERVICE_ACCOUNT_JSON }}
-          SWAMEDIA_MP4_HOSTS: ${{ vars.SWAMEDIA_MP4_HOSTS }}
           ENABLE_CONVERSION: ${{ vars.ENABLE_CONVERSION }}
           CF_ACCOUNT_ID: ${{ vars.CF_ACCOUNT_ID }}
           D1_DATABASE_ID: ${{ vars.D1_DATABASE_ID }}

@@ -13,7 +13,7 @@ ADULT_RE = re.compile(
 _FLAG_KEYS = ("is_adult", "adult", "adult_flag", "is_18", "nsfw", "mature")
 _CAT_KEYS = ("category", "categories", "genre", "classification")
 _VERSION_KEYS = ("title", "type", "dj_dubber", "age_rating", "genre", "video_url", "video_url_2",
-                 "watch_url", "source_url", "download_url", "download_url_2", "download_url_3", "updated_at", "play_url_1", "play_url_2", "play_url_3", "seasons", "parts", "can_access")
+                 "watch_url", "source_url", "download_url", "download_url_2", "download_url_3", "updated_at")
 
 
 @dataclass

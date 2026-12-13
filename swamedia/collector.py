@@ -1,40 +1,29 @@
-"""Collect movie/series list from app_api.php JSON (pagination, cache, dedupe, allowlist)."""
+"""Collect movie/series list from get_movies.php JSON (pagination, cache, dedupe, allowlist)."""
 from __future__ import annotations
 import json, os
-from urllib.parse import urlparse, parse_qs, unquote, urlencode
+from urllib.parse import urlparse, parse_qs, unquote
 
 from .drive import parse_drive_url, DriveRef
-from .media import direct_ref
 
 API_HOST = "swamedia.co.tz"
 DRIVE_HOSTS = {"drive.google.com", "docs.google.com", "drive.usercontent.google.com"}
 ALLOWED_HOSTS = DRIVE_HOSTS | {API_HOST}
-SOURCE_FIELDS = ("video_url", "play_url_1", "play_url_2", "play_url_3", "embed_url", "video_url_2", "watch_url", "source_url", "download_url", "download_url_2", "download_url_3")
+SOURCE_FIELDS = ("video_url", "video_url_2", "watch_url", "source_url", "download_url", "download_url_2", "download_url_3")
 WRAP_PARAMS = ("url", "u", "link", "file", "target", "redirect")
 
 
-def api_url(kind="home", page=1, limit=48, query=""):
-    base = f"https://{API_HOST}/api/app_api.php"
-    if kind == "home":
-        return base
-    action = {"movie": "movies", "series": "series", "search": "search"}[kind]
-    params = {"action": action, "q": query} if kind == "search" else {"action": action, "page": page}
-    return base + "?" + urlencode(params)
+def api_url(kind: str, page: int, limit: int = 48) -> str:
+    return f"https://{API_HOST}/api/get_movies.php?page={page}&limit={limit}&type={kind}&sort=newest&dj="
 
 
-def fetch_json(url, session=None):
-    """Exact HTTPS app API only; never follow API redirects."""
-    u = urlparse(url)
-    if (u.scheme != "https" or u.hostname != API_HOST or u.path != "/api/app_api.php"
-            or u.username or u.password or u.port not in (None, 443)):
+def fetch_json(url: str, session=None) -> dict:
+    """Allowlisted GET; only the SwaMedia list API is ever requested."""
+    if urlparse(url).hostname != API_HOST or not urlparse(url).path.startswith("/api/get_movies.php"):
         raise ValueError("URL not allowlisted")
     import requests
-    response = (session or requests).get(url, timeout=60, allow_redirects=False,
-                                        headers={"User-Agent": "swamedia-converter/1.0"})
-    response.raise_for_status()
-    if response.status_code != 200:
-        raise ValueError("API redirect refused")
-    return response.json()
+    r = (session or requests).get(url, timeout=60, headers={"User-Agent": "swamedia-converter/1.0"})
+    r.raise_for_status()
+    return r.json()
 
 
 class PageCache:
@@ -44,12 +33,12 @@ class PageCache:
             os.makedirs(directory, exist_ok=True)
 
     def get(self, kind, page):
-        p = self.dir and os.path.join(self.dir, f"app-v2-{kind}-{page}.json")
+        p = self.dir and os.path.join(self.dir, f"{kind}-{page}.json")
         return json.load(open(p, encoding="utf-8")) if p and os.path.exists(p) else None
 
     def put(self, kind, page, data):
         if self.dir:
-            json.dump(data, open(os.path.join(self.dir, f"app-v2-{kind}-{page}.json"), "w", encoding="utf-8"), ensure_ascii=False)
+            json.dump(data, open(os.path.join(self.dir, f"{kind}-{page}.json"), "w", encoding="utf-8"), ensure_ascii=False)
 
 
 def crawl_kind(kind: str, fetch_page, cache: PageCache | None = None, max_pages: int = 3000):
@@ -67,7 +56,7 @@ def crawl_kind(kind: str, fetch_page, cache: PageCache | None = None, max_pages:
             warn.append(f"{kind}: page {page} success=false"); break
         if data.get("total") is not None:
             stats["reported_total"] = data["total"]
-        items = data.get("items", data.get("movies")) or []
+        items = data.get("movies") or []
         if not items:
             break
         stats["pages"] += 1
@@ -86,7 +75,7 @@ def crawl_kind(kind: str, fetch_page, cache: PageCache | None = None, max_pages:
                     warn.append(f"{kind}: id {rid} duplicated with different metadata")
                 continue
             recs[rid] = m
-        if data.get("has_more", data.get("hasMore")) is False:
+        if data.get("hasMore") is False:
             break
     else:
         warn.append(f"{kind}: max_pages reached")
@@ -118,7 +107,7 @@ def extract_sources(rec: dict):
             continue
         url = unwrap_url(str(raw))
         host = urlparse(url).hostname
-        ref = parse_drive_url(url) or direct_ref(url)
+        ref = parse_drive_url(url)
         if ref:
             if (ref.kind, ref.id) not in seen:
                 seen.add((ref.kind, ref.id)); refs.append(ref)
@@ -128,15 +117,26 @@ def extract_sources(rec: dict):
 
 
 EP_SOURCE_FIELDS = ("video_url", "video_url_2", "download_url", "download_url_2",
-                     "play_url_1", "play_url_2", "play_url_3", "embed_url")
+                     "play_url_1", "play_url_2", "play_url_3")
 
 
-def details_url(item_id):
-    return f"https://{API_HOST}/api/app_api.php?" + urlencode({"action": "details", "id": int(item_id)})
+def details_url(item_id) -> str:
+    return f"https://{API_HOST}/api/app_api.php?action=details&id={item_id}"
 
 
-def fetch_details_json(item_id, session=None):
-    return fetch_json(details_url(item_id), session)
+def fetch_details_json(item_id, session=None) -> dict:
+    """Allowlisted GET to app_api.php?action=details for ONE item id. This is the ONLY
+    way to see a series' full season/episode list, or a multi-part movie's parts --
+    get_movies.php (used by crawl_kind/api_url above, left untouched) only ever returns
+    a single link per item."""
+    url = details_url(item_id)
+    u = urlparse(url)
+    if u.hostname != API_HOST or not u.path.startswith("/api/app_api.php") or parse_qs(u.query).get("action") != ["details"]:
+        raise ValueError("URL not allowlisted")
+    import requests
+    r = (session or requests).get(url, timeout=60, headers={"User-Agent": "swamedia-converter/1.0"})
+    r.raise_for_status()
+    return r.json()
 
 
 class DetailsCache:
@@ -165,7 +165,7 @@ def _refs_from_record_fields(rec: dict, fields=EP_SOURCE_FIELDS):
             continue
         url = unwrap_url(str(raw))
         host = urlparse(url).hostname
-        ref = parse_drive_url(url) or direct_ref(url)
+        ref = parse_drive_url(url)
         if ref:
             if (ref.kind, ref.id) not in seen:
                 seen.add((ref.kind, ref.id)); refs.append(ref)
@@ -174,45 +174,35 @@ def _refs_from_record_fields(rec: dict, fields=EP_SOURCE_FIELDS):
     return refs, unsupported
 
 
-def access_denied(value):
-    return value is False or value == 0 or (isinstance(value, str) and value.lower() in {"false", "0", "no"})
+def extract_episode_entries(details: dict):
+    """Flatten an action=details response into one entry per episode/part.
 
+    Deliberately never trusts `type`/`ep_count`/`parts_count`: confirmed on real items
+    (e.g. id=19377) that a record with type="movie", ep_count=0, parts_count=0 can still
+    carry its real "Part 1"/"Part 2" files inside movie.seasons[].episodes[]. So this only
+    looks at what movie.seasons[] and movie.parts[] actually contain, for ANY item.
 
-def extract_episode_entries(details):
-    """Preserve every entry, even locked entries or entries without supported sources."""
+    Returns a list of {season, ep_num, title, refs, unsupported}. An empty list means
+    "action=details had nothing usable" -- the caller should fall back to the item's
+    single get_movies.php video_url/download_url, exactly as before.
+    """
     movie = (details or {}).get("movie") or {}
     out = []
-    def add(ep, season, label, kind, number):
-        refs, unsupported = _refs_from_record_fields(ep)
-        title = ep.get("title") or f"{kind.title()} {number}"
-        out.append({"season": season, "season_label": label, "ep_num": ep.get("ep_num", number),
-                    "title": title, "entry_kind": "part" if title.lower().startswith("part ") or kind == "part" else "episode",
-                    "duration_min": ep.get("duration_min"), "is_free": ep.get("is_free"),
-                    "sources": {k: ep.get(k) for k in EP_SOURCE_FIELDS}, "refs": refs, "unsupported": unsupported,
-                    "locked": access_denied(movie.get("can_access")) or access_denied(ep.get("can_access"))
-                              or bool(ep.get("locked"))})
     for season in movie.get("seasons") or []:
-        for i, ep in enumerate(season.get("episodes") or [], 1):
-            add(ep, season.get("season_num"), season.get("label"), "episode", i)
-    for i, part in enumerate(movie.get("parts") or [], 1):
-        add(part, None, None, "part", i)
+        snum = season.get("season_num")
+        for ep in season.get("episodes") or []:
+            refs, unsupported = _refs_from_record_fields(ep)
+            if not refs and not unsupported:
+                continue
+            out.append({"season": snum, "ep_num": ep.get("ep_num"), "title": ep.get("title") or "",
+                        "refs": refs, "unsupported": unsupported})
+    for i, part in enumerate(movie.get("parts") or [], start=1):
+        refs, unsupported = _refs_from_record_fields(part)
+        if not refs and not unsupported:
+            continue
+        out.append({"season": None, "ep_num": part.get("ep_num", i), "title": part.get("title") or f"Part {i}",
+                    "refs": refs, "unsupported": unsupported})
     return out
-
-
-def normalize_record(rec):
-    return {**rec, "dj_dubber": rec.get("dj_dubber") or rec.get("dj"),
-            "image_url": rec.get("image_url") or rec.get("poster_url")}
-
-
-def build_catalog(records):
-    # Owner/server-side only: includes the individual original play/download sources.
-    items = {}
-    for rid, rec in records.items():
-        entries = extract_episode_entries(rec.get("_details"))
-        items[rid] = {k: v for k, v in rec.items() if not k.startswith("_")}
-        items[rid]["entries"] = [{k: v for k, v in e.items() if k != "refs"} for e in entries]
-        items[rid]["details_available"] = bool(rec.get("_details"))
-    return {"schema": 1, "items": items}
 
 
 def folder_conflicts(records: dict) -> list[dict]:
