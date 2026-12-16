@@ -194,9 +194,13 @@ def resolve_files(rec, drive, *, item_id=None, fetch_details=None):
                 ep_overrides[f.id] = episode_info_from_entry(entry)
         else:
             for entry in fetch_details:
-                if entry.get("locked") or not entry.get("file_id"):
+                if not entry.get("file_id"):
                     issues.append({"type": "locked_episode", "episode": entry.get("episode")})
                     continue
+                if entry.get("locked"):
+                    # Gateway sasa ndiyo inayoamua ruhusa; hatuzuii tena hapa -- tunaiweka tu
+                    # kama issue ya taarifa ili review ijue ilikuwa locked kwenye chanzo.
+                    issues.append({"type": "locked_episode_included", "episode": entry.get("episode")})
                 try:
                     m = drive.get_meta(entry["file_id"], entry.get("resource_key"))
                 except DriveError as e:
