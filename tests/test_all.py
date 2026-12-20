@@ -228,6 +228,32 @@ class ShardTests(unittest.TestCase):
         recs = {str(i): rec(id=i, video_url=f"https://drive.google.com/drive/folders/R{i}") for i in range(1, n_items + 1)}
         ap = {"items": [{"id": i, "source_version": policy.source_version(r), "approved_by": "o", "approved_at": "x"} for i, r in recs.items()]}
         return D(), recs, ap
+    def test_parallel_video_commits_group_thirty_and_flush_remainder(self):
+        from unittest.mock import patch
+        drive, recs, ap = self._env(n_items=31)
+        store = FakeStore()
+        counts = []
+        original_commit = store.commit
+        def capture(videos, jsons, msg, deletes=()):
+            if videos:
+                counts.append(len(videos))
+            return original_commit(videos, jsons, msg, deletes)
+        store.commit = capture
+        def download(file, dest):
+            with open(dest, "wb") as out:
+                out.write(b"source")
+        def convert(src, dst):
+            with open(dst, "wb") as out:
+                out.write(b"video")
+            return {"size": 5, "duration": 1}
+        drive.download = download
+        with patch.object(pipeline, "convert", convert):
+            report = pipeline.run_convert(store, drive, recs, ap, tempfile.mkdtemp(),
+                                          enabled=True, max_files=31, batch_size=30, shard=(0, 1))
+        self.assertEqual(counts, [30, 1])
+        self.assertEqual(report["uploaded"], 31)
+        self.assertEqual(report["failed"], 0)
+
     def test_shard_of_disjoint_and_complete(self):
         n = 4; ids = [str(i) for i in range(1, 50)] + ["abc", "x9"]
         parts = [{i for i in ids if pipeline.shard_of(i, n) == k} for k in range(n)]

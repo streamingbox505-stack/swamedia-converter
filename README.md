@@ -43,3 +43,11 @@ Server ithibitishe session + entitlement ya **item sahihi** kabla ya bytes; HF_T
 
 ## 8. Cloudflare D1
 Schema: `d1/schema.sql` (tables `items`, `source_folders`, `media` + views `public_items`/`public_media`). Endesha mode `sync-d1` (inahitaji `CF_ACCOUNT_ID`, `D1_DATABASE_ID` kama variables na `CF_API_TOKEN` kama secret). `items` ina title, dj, poster/image url, watch/source url, status na approved; `source_folders` ina Drive folder; `media` ina `hf_repo`, `hf_folder`, `hf_path`, ready. Excluded zinaingia bila links/poster. Worker ya viewers isome `public_*` views tu; Drive na HF paths ni server-side.
+
+## 9. Parallel kiotomatiki na commits za HF
+- `swamedia-parallel` hukagua ratiba kila saa, dakika ya 17 UTC; huchakata kila saa ya tano kwa hesabu ya saa tangu Unix epoch. Hii inaweka pengo la saa tano hata siku ikibadilika, tofauti na cron ya `*/5` inayorudia kila siku.
+- GitHub inaweza kuchelewesha au kukosa scheduled run; ratiba si dhamana ya muda sahihi. Run ya mkono huendelea bila kusubiri saa ya ratiba.
+- Default za ratiba: shards 10, `kind=all`, faili hadi 30 kwa shard na budget ya dakika 300. Run ya mkono bado inaweza kubadilisha idadi ya shards, files na budget.
+- Kila shard hutuma hadi video 30 kwa HF commit (`--batch-size 30`); kundi la mwisho linaweza kuwa dogo ikiwa faili au muda hautoshi. Shard state huingia kwenye commit hiyo hiyo; merge/checkpoint ni commits za metadata, si makundi ya video 30.
+- `ENABLE_CONVERSION`, idhini za items, blocklist, secrets na settings za HF zilizopo bado zinatumika. Kazi haiwashi conversion wala kubadilisha ruhusa za dataset yenyewe.
+- Video 30 husubiri pamoja kwenye diski kabla ya upload; faili kubwa zinaweza kuzidi nafasi ya runner. Hakiki ripoti ya shard kwenye Actions.

@@ -2,6 +2,9 @@ name: swamedia-parallel
 # Convert-only, N jobs kwa pamoja. Kila job inachukua items zake tu (id % N) => hakuna kugongana.
 # Kila job inaandika faili lake la state (state/shards/I-of-N.json); job ya "merge" inaviunganisha mwishoni.
 on:
+  schedule:
+    # Hourly check; epoch-hour gate below selects every fifth hour across midnight.
+    - cron: "17 * * * *"
   workflow_dispatch:
     inputs:
       shards: {description: "Idadi ya jobs sambamba (max 20)", type: choice, default: "10", options: ["4", "10", "15", "20"]}
@@ -19,19 +22,30 @@ jobs:
     timeout-minutes: 15
     outputs:
       matrix: ${{ steps.m.outputs.matrix }}
+      due: ${{ steps.cadence.outputs.due }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - id: cadence
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: python -m swamedia.schedule >> "$GITHUB_OUTPUT"
+      - if: steps.cadence.outputs.due == 'true'
+        uses: actions/setup-python@v5
         with: {python-version: "3.11"}
-      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
-      - run: pip install -r requirements-dev.txt
-      - run: python -m pytest -q tests
+      - if: steps.cadence.outputs.due == 'true'
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - if: steps.cadence.outputs.due == 'true'
+        run: pip install -r requirements-dev.txt
+      - if: steps.cadence.outputs.due == 'true'
+        run: python -m pytest -q tests
       - id: m
+        if: steps.cadence.outputs.due == 'true'
         env: {N: "${{ inputs.shards }}"}
         run: |
           n=$(( ${N:-10} )); [ "$n" -ge 1 ] && [ "$n" -le 20 ] || { echo "::error::shards 1..20"; exit 1; }
           echo "matrix=$(python -c "import json,sys;print(json.dumps(list(range(int(sys.argv[1])))))" "$n")" >> "$GITHUB_OUTPUT"
   convert:
+    if: needs.plan.outputs.due == 'true'
     needs: plan
     runs-on: ubuntu-latest
     timeout-minutes: 340
@@ -59,17 +73,17 @@ jobs:
           ENABLE_CONVERSION: ${{ vars.ENABLE_CONVERSION }}
           AUTO_APPROVE: ${{ vars.AUTO_APPROVE }}
           SHARD: ${{ matrix.shard }}
-          N: ${{ inputs.shards }}
-          IN_KIND: ${{ inputs.kind }}
-          IN_MAX: ${{ inputs.files_per_shard }}
-          IN_BUDGET: ${{ inputs.budget_minutes }}
+          N: ${{ inputs.shards || '10' }}
+          IN_KIND: ${{ inputs.kind || 'all' }}
+          IN_MAX: ${{ inputs.files_per_shard || '30' }}
+          IN_BUDGET: ${{ inputs.budget_minutes || '300' }}
         run: |
           need() { for v in "$@"; do [ -n "${!v}" ] || { echo "::error::missing $v"; exit 1; }; done; }
           # HF_REPO/HF_TOKEN (single repo) OR HF_REPOS/HF_TOKENS (multi-repo pool) -- either is fine.
           need GDRIVE_SERVICE_ACCOUNT_JSON
           { [ -n "$HF_REPO" ] || [ -n "$HF_REPOS" ]; } || { echo "::error::missing HF_REPO or HF_REPOS"; exit 1; }
           { [ -n "$HF_TOKEN" ] || [ -n "$HF_TOKENS" ]; } || { echo "::error::missing HF_TOKEN or HF_TOKENS"; exit 1; }
-          args=(--mode convert --kind "$IN_KIND" --max-files "$IN_MAX" --budget-minutes "$IN_BUDGET" --shard "$SHARD/$N" --batch-size 3)
+          args=(--mode convert --kind "$IN_KIND" --max-files "$IN_MAX" --budget-minutes "$IN_BUDGET" --shard "$SHARD/$N" --batch-size 30)
           if [ "$AUTO_APPROVE" = "true" ]; then args+=(--auto-approve); elif [ -f approved_items.json ]; then args+=(--approvals approved_items.json); fi
           python -m swamedia.cli "${args[@]}"
       - name: Job summary
@@ -84,7 +98,7 @@ jobs:
           retention-days: 7
   merge:
     needs: [plan, convert]
-    if: ${{ always() && needs.plan.result == 'success' }}   # inaunganisha hata kama job moja imeshindwa
+    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.due == 'true' }}   # inaunganisha hata kama job moja imeshindwa
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
