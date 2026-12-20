@@ -4,6 +4,7 @@ import json, os
 from urllib.parse import urlparse, parse_qs, unquote
 
 from .drive import parse_drive_url, DriveRef
+from .media import direct_ref
 
 API_HOST = "swamedia.co.tz"
 DRIVE_HOSTS = {"drive.google.com", "docs.google.com", "drive.usercontent.google.com"}
@@ -107,7 +108,7 @@ def extract_sources(rec: dict):
             continue
         url = unwrap_url(str(raw))
         host = urlparse(url).hostname
-        ref = parse_drive_url(url)
+        ref = parse_drive_url(url) or direct_ref(url)
         if ref:
             if (ref.kind, ref.id) not in seen:
                 seen.add((ref.kind, ref.id)); refs.append(ref)
@@ -165,7 +166,7 @@ def _refs_from_record_fields(rec: dict, fields=EP_SOURCE_FIELDS):
             continue
         url = unwrap_url(str(raw))
         host = urlparse(url).hostname
-        ref = parse_drive_url(url)
+        ref = parse_drive_url(url) or direct_ref(url)
         if ref:
             if (ref.kind, ref.id) not in seen:
                 seen.add((ref.kind, ref.id)); refs.append(ref)

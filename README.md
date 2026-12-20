@@ -30,7 +30,11 @@ python -m swamedia.cli --mode discover --out out
 
 ## 6. Mapungufu yanayojulikana
 - Endpoint ya episodes za SwaMedia haijathibitishwa; tunategemea Drive folders. Episodes za details-page (`.episode-card`) hazijaunganishwa bado.
-- Links zisizo Google Drive → `unsupported_source` (hakuna kujaribu kuzifungua).
+- Google Drive inaendelea kutumika. Pia zinatambuliwa links za HTTPS zinazoishia `.mp4` na `https://swamedia.co.tz/api/swahilicinema.php?slug=<slug>&action=download`; jina la faili hutokana na `slug` ikiwa njia haina `.mp4`.
+- Host ya msingi ni `swamedia.co.tz`; hosts nyingine huongezwa kwa `SWAMEDIA_MP4_HOSTS` (majina yaliyotenganishwa kwa koma). Msimbo pia unaruhusu hosts zinazoishia `.wasabisys.com`, hata zikitolewa moja kwa moja; si kwa redirect pekee.
+- Links zisizo Drive wala MP4 inayotambuliwa → `unsupported_source`. Upakuaji wa MP4 unakagua HTTPS, anwani za IP za umma, kila redirect, Content-Type na alama ya `ftyp`; hakuna cookies wala njia ya kupita ruhusa za chanzo.
+- Kikomo cha MP4 ni GiB 4 kwa default (`SWAMEDIA_MAX_MP4_BYTES`, kwa bytes), pamoja na ukaguzi wa nafasi ya diski. Settings hizi lazima ziwe kwenye mazingira ya runner; kuunda GitHub variable pekee hakutoshi ikiwa workflow haiipitishi.
+- Kazi za MP4 huhifadhi `source_kind="mp4"` na `source_url` ndani ya state; usichapishe state hiyo kama orodha ya umma. Upakuaji halisi na redirect za chanzo zinahitaji kuhakikiwa live na mmiliki.
 - `age_rating=16+` kwa rekodi zote inaweza kuwa default; ndiyo maana review ya mmiliki ni lazima.
 - Faili za video kubwa sana: runner ya GitHub ina diski ndogo; disk guard itakataa faili isiyotosha.
 

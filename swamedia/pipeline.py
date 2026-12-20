@@ -7,6 +7,7 @@ from . import policy, state as st
 from .collector import crawl_kind, extract_sources, folder_conflicts, extract_episode_entries
 from .converter import convert, ConvertError
 from .drive import DriveError, DriveFile, DriveRef, walk_folder
+from .media import direct_file, download_mp4
 from .naming import normalize_dj, parse_episode, sort_key, find_conflicts, EpisodeInfo
 
 STATE_PATH, SERVING_PATH, PURGE_PATH = "state/tasks.json", "manifest/serving.json", "reports/purge_report.json"
@@ -130,6 +131,8 @@ def resolve_episode_file(entry, drive):
     issues = []
     for ref in entry["refs"]:
         try:
+            if ref.kind == "mp4":
+                return direct_file(ref), issues
             if ref.kind == "file":
                 m = drive.get_meta(ref.id, ref.resource_key)
                 if m.get("mimeType") == "application/vnd.google-apps.folder":
@@ -219,6 +222,9 @@ def resolve_files(rec, drive, *, item_id=None, fetch_details=None):
     issues += [{"type": "unsupported_source", **u} for u in unsupported]
     for ref in refs:
         try:
+            if ref.kind == "mp4":
+                files.setdefault(ref.id, direct_file(ref))
+                continue
             if ref.kind == "file":
                 m = drive.get_meta(ref.id, ref.resource_key)
                 if m.get("mimeType") == "application/vnd.google-apps.folder":
@@ -259,6 +265,8 @@ def plan_item(item_id, rec, drive, fetch_details=None):
         else:
             status = "approved"
         tasks.append(st.new_task(item_id, f, e, status, st.resume_key(item_id, f.id, f.source_version)))
+        if getattr(f, "source_url", None):
+            tasks[-1].update(source_kind="mp4", source_url=f.source_url)
         if f.status == "excluded":
             tasks[-1]["review_reason"] = f.reason
     return {"item_id": item_id, "tasks": tasks, "conflicts": conflicts, "issues": issues}
@@ -390,11 +398,14 @@ def run_convert(store, drive, records, approvals, workdir, *, kind="all", only_i
         src, dst = os.path.join(workdir, f"{t['file_id']}.src"), os.path.join(workdir, f"{t['file_id']}.mp4")
         try:
             t["status"] = "downloading"
-            f = DriveFile(t["file_id"], t["original_name"], "", None, t["modified"], t["md5"], None, tuple(t["folder_trail"]))
-            meta = drive.get_meta(t["file_id"]) if hasattr(drive, "get_meta") else {}
-            f.size = int(meta["size"]) if meta.get("size") else None
-            f.resource_key = meta.get("resourceKey")
-            drive.download(f, src)
+            if t.get("source_kind") == "mp4":
+                download_mp4(t["source_url"], src)  # direct HTTPS source (not Google Drive)
+            else:
+                f = DriveFile(t["file_id"], t["original_name"], "", None, t["modified"], t["md5"], None, tuple(t["folder_trail"]))
+                meta = drive.get_meta(t["file_id"]) if hasattr(drive, "get_meta") else {}
+                f.size = int(meta["size"]) if meta.get("size") else None
+                f.resource_key = meta.get("resourceKey")
+                drive.download(f, src)
             info = convert(src, dst)
             t.update(status="converted", info=info)
             rep["processed"] += 1
