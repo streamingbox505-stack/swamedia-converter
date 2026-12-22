@@ -9,7 +9,7 @@ from .media import direct_ref
 API_HOST = "swamedia.co.tz"
 DRIVE_HOSTS = {"drive.google.com", "docs.google.com", "drive.usercontent.google.com"}
 ALLOWED_HOSTS = DRIVE_HOSTS | {API_HOST}
-SOURCE_FIELDS = ("video_url", "video_url_2", "watch_url", "source_url", "download_url", "download_url_2", "download_url_3")
+SOURCE_FIELDS = ("stream_url", "video_url", "video_url_2", "watch_url", "source_url", "download_url", "download_url_2", "download_url_3")
 WRAP_PARAMS = ("url", "u", "link", "file", "target", "redirect")
 
 
@@ -117,7 +117,7 @@ def extract_sources(rec: dict):
     return refs, unsupported
 
 
-EP_SOURCE_FIELDS = ("video_url", "video_url_2", "download_url", "download_url_2",
+EP_SOURCE_FIELDS = ("stream_url", "video_url", "video_url_2", "download_url", "download_url_2",
                      "play_url_1", "play_url_2", "play_url_3")
 
 
@@ -220,3 +220,65 @@ def folder_conflicts(records: dict) -> list[dict]:
             if len(sigs) > 1:
                 out.append({"drive_kind": kind, "drive_id": fid, "item_ids": ids, "reason": "shared_source_different_title_or_dj"})
     return out
+
+
+CATALOG_URL = "https://exom-cdn.b-cdn.net/app_catalog.json?v=%00%00%00%00%00%002"
+
+
+def fetch_catalog(url=CATALOG_URL, session=None):
+    """Only the owner's exact HTTPS catalog endpoint, with bounded response/no redirects."""
+    from .media import validate_destination
+    u = urlparse(url)
+    if u.hostname != "exom-cdn.b-cdn.net" or u.path != "/app_catalog.json":
+        raise ValueError("Catalog URL not allowlisted")
+    validate_destination(url)
+    import requests
+    client = session or requests.Session()
+    client.trust_env = False
+    client.cookies.clear()
+    r = client.get(url, timeout=(15, 60), stream=True, allow_redirects=False)
+    try:
+        r.raise_for_status()
+        if r.status_code != 200:
+            raise ValueError("Catalog redirects are not allowed")
+        body = bytearray()
+        for chunk in r.iter_content(1024*1024):
+            body.extend(chunk)
+            if len(body) > 32*1024**2:
+                raise ValueError("Catalog response exceeds size limit")
+        data = json.loads(body)
+        if not isinstance(data, list) or any(not isinstance(row, dict) for row in data):
+            raise ValueError("Catalog must be a list of records")
+        return data
+    finally:
+        r.close()
+
+
+def catalog_records(rows, kinds=("movie", "series")):
+    """Namespace catalog IDs; preserve ratings/flags, never invent episode numbers."""
+    import re, hashlib
+    records, warnings = {}, []
+    stats = {"kind": "exom_catalog", "reported_total": len(rows), "collected": 0,
+             "duplicates": 0, "missing_id": 0, "unpublished": 0}
+    for row in rows:
+        original_id = str(row.get("id") or "")
+        if not original_id:
+            stats["missing_id"] += 1; continue
+        if row.get("is_published") is not True:
+            stats["unpublished"] += 1; continue
+        kind = "series" if row.get("is_series") is True else "movie"
+        if kind not in kinds:
+            continue
+        safe_id = original_id if re.fullmatch(r"[A-Za-z0-9_-]{1,160}", original_id) else hashlib.sha256(original_id.encode()).hexdigest()[:32]
+        rid = "exom-" + safe_id
+        rec = {**row, "id": rid, "type": kind, "genre": row.get("genres", []),
+               "dj_dubber": row.get("dj") or row.get("director") or "",
+               "source_provider": "exom_catalog", "source_url": row.get("video_url") or row.get("stream_url") or ""}
+        if rid in records:
+            stats["duplicates"] += 1
+            if records[rid] != rec:
+                warnings.append(f"exom catalog id {rid} duplicated with different metadata")
+            continue
+        records[rid] = rec
+    stats["collected"] = len(records)
+    return records, stats, warnings

@@ -30,9 +30,9 @@ python -m swamedia.cli --mode discover --out out
 
 ## 6. Mapungufu yanayojulikana
 - Endpoint ya episodes za SwaMedia haijathibitishwa; tunategemea Drive folders. Episodes za details-page (`.episode-card`) hazijaunganishwa bado.
-- Google Drive inaendelea kutumika. Pia zinatambuliwa links za HTTPS zinazoishia `.mp4` na `https://swamedia.co.tz/api/swahilicinema.php?slug=<slug>&action=download`; jina la faili hutokana na `slug` ikiwa njia haina `.mp4`.
+- Google Drive inaendelea kutumika. Pia zinatambuliwa links za HTTPS zinazoishia `.avi`, `.mp4`, `.m3u8` (HLS) na `https://swamedia.co.tz/api/swahilicinema.php?slug=<slug>&action=download`; jina la faili hutokana na `slug` ikiwa njia haina `.mp4`.
 - Host ya msingi ni `swamedia.co.tz`; hosts nyingine huongezwa kwa `SWAMEDIA_MP4_HOSTS` (majina yaliyotenganishwa kwa koma). Msimbo pia unaruhusu hosts zinazoishia `.wasabisys.com`, hata zikitolewa moja kwa moja; si kwa redirect pekee.
-- Links zisizo Drive wala MP4 inayotambuliwa → `unsupported_source`. Upakuaji wa MP4 unakagua HTTPS, anwani za IP za umma, kila redirect, Content-Type na alama ya `ftyp`; hakuna cookies wala njia ya kupita ruhusa za chanzo.
+- Links zisizo Drive, AVI, MP4 au HLS inayotambuliwa → `unsupported_source`. Upakuaji wa MP4 unakagua HTTPS, anwani za IP za umma, kila redirect, Content-Type na alama ya `ftyp`; hakuna cookies wala njia ya kupita ruhusa za chanzo.
 - Kikomo cha MP4 ni GiB 4 kwa default (`SWAMEDIA_MAX_MP4_BYTES`, kwa bytes), pamoja na ukaguzi wa nafasi ya diski. Settings hizi lazima ziwe kwenye mazingira ya runner; kuunda GitHub variable pekee hakutoshi ikiwa workflow haiipitishi.
 - Kazi za MP4 huhifadhi `source_kind="mp4"` na `source_url` ndani ya state; usichapishe state hiyo kama orodha ya umma. Upakuaji halisi na redirect za chanzo zinahitaji kuhakikiwa live na mmiliki.
 - `age_rating=16+` kwa rekodi zote inaweza kuwa default; ndiyo maana review ya mmiliki ni lazima.
@@ -51,3 +51,20 @@ Schema: `d1/schema.sql` (tables `items`, `source_folders`, `media` + views `publ
 - Kila shard hutuma hadi video 30 kwa HF commit (`--batch-size 30`); kundi la mwisho linaweza kuwa dogo ikiwa faili au muda hautoshi. Shard state huingia kwenye commit hiyo hiyo; merge/checkpoint ni commits za metadata, si makundi ya video 30.
 - `ENABLE_CONVERSION`, idhini za items, blocklist, secrets na settings za HF zilizopo bado zinatumika. Kazi haiwashi conversion wala kubadilisha ruhusa za dataset yenyewe.
 - Video 30 husubiri pamoja kwenye diski kabla ya upload; faili kubwa zinaweza kuzidi nafasi ya runner. Hakiki ripoti ya shard kwenye Actions.
+
+## 8. Catalog ya Exom na AVI / MP4 / HLS
+
+Workflows zote mbili huongeza catalog hii bila kuondoa API ya SwaMedia:
+`https://exom-cdn.b-cdn.net/app_catalog.json?v=%00%00%00%00%00%002`.
+CLI ya ndani: `--catalog-url <URL>` au mazingira `SWAMEDIA_CATALOG_URL`.
+IDs zake huanza `exom-`, hivyo hazigongani na IDs za SwaMedia.
+`is_series`, `genres`, `dj`, `age_rating` na `updated_at` hutafsiriwa bila kubuni rating au episode number.
+Rekodi ambazo `is_published` si true hazikusanywi. Chanzo kikishindwa, run inasimama; haitumii catalog pungufu kubadilisha serving manifest.
+
+- AVI na MP4: HTTPS yenye host iliyoruhusiwa, kila redirect hukaguliwa; ukaguzi wa signature (`RIFF/AVI` au `ftyp`) kabla ya ffprobe/ffmpeg. Output bado ni MP4 H.264/AAC +faststart.
+- HLS: VOD yenye `#EXT-X-ENDLIST`, master variant ya kwanza, segments na init map hupakuliwa kwenye faili za muda za ndani; ffmpeg/ffprobe zinaruhusiwa kutumia protocol ya `file` pekee. Kila URI na redirect hukaguliwa. Live, encryption/DRM na audio/subtitles za URI tofauti hukataliwa bila bypass.
+- Hosts zilizoongezwa: `exom-cdn.b-cdn.net` na `vz-396d4e2a-816.b-cdn.net`; hosts nyingine ziwekwe katika GitHub variable `SWAMEDIA_MP4_HOSTS` (koma). `SWAMEDIA_MAX_MP4_BYTES` inapitishwa na workflows zote (default 4 GiB), ikijumuisha jumla ya resources za HLS.
+- Review/approval, exclusion ya adult, `ENABLE_CONVERSION` na private-HF guard havijaondolewa. Series isiyo na namba halisi za episodes inabaki `needs_review`; playlist moja haimaanishi series nzima imepatikana.
+- Anza Actions → swamedia-converter → `discover`. Mabadiliko haya hayaendeshi convert wala kupakia video moja kwa moja. Upakuaji wa video za catalog na upload ya HF vinahitaji ukaguzi halisi wa mmiliki.
+
+Majaribio mapya: `python -m pytest -q tests/test_catalog_media.py`. Yanajumuisha HLS fixture inayobadilishwa kuwa MP4 halisi, AVI signature, metadata/IDs, host/redirect guards na rejection ya live/encrypted playlists.

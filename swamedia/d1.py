@@ -43,7 +43,7 @@ def build_statements(records, decisions, approved, tasks, hf_repo):
                                   "approved": int(rid in approved and d.status == "source_regular"),
                                   "source_version": policy.source_version(rec), "updated_at": ts}, ik))
         for ref in extract_sources(rec)[0]:
-            url = f"https://drive.google.com/drive/folders/{ref.id}" if ref.kind == "folder" else f"https://drive.google.com/file/d/{ref.id}/view"
+            url = ref.url if ref.kind in {"mp4", "avi", "hls"} else (f"https://drive.google.com/drive/folders/{ref.id}" if ref.kind == "folder" else f"https://drive.google.com/file/d/{ref.id}/view")
             out.append(_ins("source_folders", {"item_id": rid, "drive_kind": ref.kind, "drive_id": ref.id, "drive_url": url},
                             ["item_id", "drive_kind", "drive_id", "drive_url"]))
     from .state import media_id

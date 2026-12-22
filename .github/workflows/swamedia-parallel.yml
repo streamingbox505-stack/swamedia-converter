@@ -62,6 +62,9 @@ jobs:
       - run: pip install -r requirements.txt
       - name: Convert shard
         env:
+          SWAMEDIA_CATALOG_URL: "https://exom-cdn.b-cdn.net/app_catalog.json?v=%00%00%00%00%00%002"
+          SWAMEDIA_MP4_HOSTS: ${{ vars.SWAMEDIA_MP4_HOSTS }}
+          SWAMEDIA_MAX_MP4_BYTES: ${{ vars.SWAMEDIA_MAX_MP4_BYTES || '4294967296' }}
           HF_REPO: ${{ vars.HF_REPO }}
           HF_ALLOW_PUBLIC: ${{ vars.HF_ALLOW_PUBLIC }}
           HF_PREV_REPOS: ${{ vars.HF_PREV_REPOS }}
@@ -108,6 +111,9 @@ jobs:
       - run: pip install -r requirements.txt
       - name: Merge shards -> tasks.json + serving.json (one commit)
         env:
+          SWAMEDIA_CATALOG_URL: "https://exom-cdn.b-cdn.net/app_catalog.json?v=%00%00%00%00%00%002"
+          SWAMEDIA_MP4_HOSTS: ${{ vars.SWAMEDIA_MP4_HOSTS }}
+          SWAMEDIA_MAX_MP4_BYTES: ${{ vars.SWAMEDIA_MAX_MP4_BYTES || '4294967296' }}
           HF_REPO: ${{ vars.HF_REPO }}
           HF_ALLOW_PUBLIC: ${{ vars.HF_ALLOW_PUBLIC }}
           HF_PREV_REPOS: ${{ vars.HF_PREV_REPOS }}

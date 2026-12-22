@@ -158,6 +158,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--mode", choices=["discover", "dry-run", "convert", "sync-d1", "merge-shards"], default="discover")
     ap.add_argument("--kind", choices=["all", "movie", "series"], default="all")
+    ap.add_argument("--catalog-url", default=os.environ.get("SWAMEDIA_CATALOG_URL") or None, help="Additional exom catalog URL; original SwaMedia source stays enabled")
     ap.add_argument("--only-item-id")
     ap.add_argument("--max-files", type=int, default=5)
     ap.add_argument("--approvals", help="local approved_items.json (else read from private HF dataset)")
@@ -172,7 +173,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
     os.makedirs(a.out, exist_ok=True)
     kinds = ("movie", "series") if a.kind == "all" else (a.kind,)
-    records, decisions, stats, warnings, conflicts = pipeline.discover(_fetch_page, PageCache(os.path.join(a.workdir, "pages")), kinds)
+    records, decisions, stats, warnings, conflicts = pipeline.discover(_fetch_page, PageCache(os.path.join(a.workdir, "pages")), kinds, catalog_url=a.catalog_url)
     report = pipeline.discovery_report(records, decisions, stats, warnings, conflicts)
     _write(a.out, "discovery_report.json", report)
     _write(a.out, "review_manifest.json", pipeline.review_manifest(records, decisions, conflicts))
@@ -215,8 +216,11 @@ def main(argv=None):
         summary.append(f"merge-shards: {pipeline.merge_shards(store, records, approvals, load_prev_states(HFStore, hf_token, repos=prev_repos, repo_tokens=repo_tokens))}")
     elif a.mode != "discover":
         approvals = auto if auto is not None else (json.load(open(a.approvals, encoding="utf-8")) if a.approvals else None)
-        drive = _drive_client()
-        fetch_details = _make_fetch_details(os.path.join(a.workdir, "details"))
+        drive = _drive_client() if os.environ.get("GDRIVE_SERVICE_ACCOUNT_JSON") else None
+        if drive is None and any(r.kind in {"file", "folder"} for rec in records.values() for r in pipeline.extract_sources(rec)[0]):
+            sys.exit("BLOCKED: GDRIVE_SERVICE_ACCOUNT_JSON missing for Drive sources")
+        original_details = _make_fetch_details(os.path.join(a.workdir, "details"))
+        fetch_details = lambda rid: {} if str(rid).startswith("exom-") else original_details(rid)
         if a.mode == "dry-run":
             if approvals is None:
                 sys.exit("dry-run needs --approvals approved_items.json")

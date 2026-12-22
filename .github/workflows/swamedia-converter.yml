@@ -37,6 +37,9 @@ jobs:
       - name: Validate secrets early (values never printed)
         if: inputs.mode != 'discover'
         env:
+          SWAMEDIA_CATALOG_URL: "https://exom-cdn.b-cdn.net/app_catalog.json?v=%00%00%00%00%00%002"
+          SWAMEDIA_MP4_HOSTS: ${{ vars.SWAMEDIA_MP4_HOSTS }}
+          SWAMEDIA_MAX_MP4_BYTES: ${{ vars.SWAMEDIA_MAX_MP4_BYTES || '4294967296' }}
           HF_REPO: ${{ vars.HF_REPO }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           HF_REPOS: ${{ vars.HF_REPOS }}
@@ -60,6 +63,9 @@ jobs:
           esac
       - name: Run
         env:
+          SWAMEDIA_CATALOG_URL: "https://exom-cdn.b-cdn.net/app_catalog.json?v=%00%00%00%00%00%002"
+          SWAMEDIA_MP4_HOSTS: ${{ vars.SWAMEDIA_MP4_HOSTS }}
+          SWAMEDIA_MAX_MP4_BYTES: ${{ vars.SWAMEDIA_MAX_MP4_BYTES || '4294967296' }}
           HF_REPO: ${{ vars.HF_REPO }}
           HF_ALLOW_PUBLIC: ${{ vars.HF_ALLOW_PUBLIC }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}

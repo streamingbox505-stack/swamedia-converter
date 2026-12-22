@@ -7,8 +7,16 @@ class ConvertError(Exception):
     pass
 
 
+def local_hls_options(path):
+    if os.path.isfile(path):
+        with open(path, "rb") as f:
+            if f.read(7) == b"#EXTM3U":
+                return ["-f", "hls", "-protocol_whitelist", "file", "-allowed_extensions", "ALL"]
+    return []
+
+
 def probe(path: str) -> dict:
-    r = subprocess.run(["ffprobe", "-v", "error", "-print_format", "json", "-show_streams", "-show_format", path],
+    r = subprocess.run(["ffprobe", "-v", "error", "-print_format", "json", "-show_streams", "-show_format"] + local_hls_options(path) + [path],
                        capture_output=True, text=True)
     if r.returncode != 0:
         raise ConvertError("ffprobe failed: " + r.stderr[:200])
@@ -50,7 +58,7 @@ def can_remux(v: dict, a: dict | None) -> bool:
 
 
 def build_cmd(src: str, dst: str, v: dict, a: dict | None, remux: bool) -> list[str]:
-    cmd = ["ffmpeg", "-y", "-v", "error", "-i", src, "-map", f"0:{v['index']}"]
+    cmd = ["ffmpeg", "-y", "-v", "error"] + local_hls_options(src) + ["-i", src, "-map", f"0:{v['index']}"]
     if a is not None:
         cmd += ["-map", f"0:{a['index']}"]
     cmd += ["-sn", "-dn", "-map_metadata", "-1"]
