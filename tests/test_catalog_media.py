@@ -2,7 +2,7 @@ import json
 import shutil
 import subprocess
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import pytest
 from swamedia import policy, pipeline, converter
 from swamedia.collector import catalog_records, extract_sources, CATALOG_URL, fetch_catalog
@@ -51,11 +51,13 @@ def test_catalog_namespace_metadata_and_review():
     rec['age_rating'] = ''
     assert policy.classify(rec).status == 'needs_review'
 
-def test_catalog_added_without_replacing_original():
+def test_exom_catalog_is_only_discovery_source():
     rows = [{'id':'1','is_series':False,'is_published':True,'age_rating':'16+','title':'Safe'}]
+    fetch_page = Mock(side_effect=AssertionError('SwaMedia API must not be called'))
     with patch('swamedia.collector.fetch_catalog', return_value=rows):
-        records, *_ = pipeline.discover(lambda k,p: {'movies':[{'id':'1','title':'Original'}] if p==1 else []}, kinds=('movie',), catalog_url=CATALOG_URL)
-    assert set(records) == {'1','exom-1'}
+        records, *_ = pipeline.discover(fetch_page, kinds=('movie',), catalog_url=CATALOG_URL)
+    assert set(records) == {'exom-1'}
+    fetch_page.assert_not_called()
 
 def test_stream_url_dedup_and_unknown_host():
     url = HOST+'a.m3u8'

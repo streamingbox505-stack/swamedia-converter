@@ -54,10 +54,10 @@ Schema: `d1/schema.sql` (tables `items`, `source_folders`, `media` + views `publ
 
 ## 8. Catalog ya Exom na AVI / MP4 / HLS
 
-Workflows zote mbili huongeza catalog hii bila kuondoa API ya SwaMedia:
+Workflows zote mbili hutumia catalog ya Exom pekee kwa discovery; API ya orodha ya SwaMedia haitumiki:
 `https://exom-cdn.b-cdn.net/app_catalog.json?v=%00%00%00%00%00%002`.
 CLI ya ndani: `--catalog-url <URL>` au mazingira `SWAMEDIA_CATALOG_URL`.
-IDs zake huanza `exom-`, hivyo hazigongani na IDs za SwaMedia.
+IDs za rekodi za catalog huanza `exom-`.
 `is_series`, `genres`, `dj`, `age_rating` na `updated_at` hutafsiriwa bila kubuni rating au episode number.
 Rekodi ambazo `is_published` si true hazikusanywi. Chanzo kikishindwa, run inasimama; haitumii catalog pungufu kubadilisha serving manifest.
 
