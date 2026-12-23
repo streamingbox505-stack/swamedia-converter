@@ -47,9 +47,9 @@ def test_catalog_namespace_metadata_and_review():
     rid, rec = next(iter(records.items()))
     assert '/' not in rid and rid.startswith('exom-')
     assert rec['genre'] == ['Drama'] and rec['dj_dubber'] == 'DJ Test'
-    assert policy.classify(rec).status == 'excluded'
+    assert policy.classify(rec).status == 'source_regular'
     rec['age_rating'] = ''
-    assert policy.classify(rec).status == 'needs_review'
+    assert policy.classify(rec).status == 'source_regular'
 
 def test_exom_catalog_is_only_discovery_source():
     rows = [{'id':'1','is_series':False,'is_published':True,'age_rating':'16+','title':'Safe'}]

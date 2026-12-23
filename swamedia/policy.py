@@ -49,13 +49,16 @@ def _rating_num(r: str):
 def classify(rec: dict) -> Decision:
     """Inspect ONLY the record's own metadata (never site navigation)."""
     reasons, excluded = [], False
+    # The owner exempts Exom age metadata; other content checks still apply.
+    exom = rec.get("source_provider") == "exom_catalog"
     rtype = str(rec.get("type", "")).strip().lower()
     if rtype not in ALLOWED_TYPES:
         return Decision("excluded", [f"type_not_allowed:{rtype or 'empty'}"])
     for k in _FLAG_KEYS:
         if str(rec.get(k, "")).strip().lower() in {"1", "true", "yes", "y"}:
             excluded = True; reasons.append(f"adult_flag:{k}")
-    for k in _CAT_KEYS + ("age_rating", "age_ratings", "title"):
+    marker_keys = _CAT_KEYS + (("title",) if exom else ("age_rating", "age_ratings", "title"))
+    for k in marker_keys:
         for s in _flat(rec.get(k)):
             if has_adult_marker(s):
                 excluded = True; reasons.append(f"adult_marker:{k}")
@@ -63,10 +66,12 @@ def classify(rec: dict) -> Decision:
         if has_adult_marker(_url_text(str(rec.get(k, "")))):
             excluded = True; reasons.append(f"adult_marker_url:{k}")
     ratings = [r.strip().lower() for k in ("age_rating", "age_ratings") for r in _flat(rec.get(k)) if r.strip()]
-    if any((_rating_num(r) or 0) >= 18 for r in ratings):
+    if not exom and any((_rating_num(r) or 0) >= 18 for r in ratings):
         excluded = True; reasons.append("age_rating_18_plus")
     if excluded:
         return Decision("excluded", sorted(set(reasons)))
+    if exom:
+        return Decision("source_regular", [])
     if not ratings:
         return Decision("needs_review", ["age_rating_missing"])
     if len(set(ratings)) > 1:
