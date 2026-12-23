@@ -158,7 +158,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--mode", choices=["discover", "dry-run", "convert", "sync-d1", "merge-shards"], default="discover")
     ap.add_argument("--kind", choices=["all", "movie", "series"], default="all")
-    ap.add_argument("--catalog-url", default=os.environ.get("SWAMEDIA_CATALOG_URL") or None, help="Additional exom catalog URL; original SwaMedia source stays enabled")
+    ap.add_argument("--catalog-url", default=os.environ.get("SWAMEDIA_CATALOG_URL") or None, help="Exom catalog URL; SwaMedia discovery is disabled")
     ap.add_argument("--only-item-id")
     ap.add_argument("--max-files", type=int, default=5)
     ap.add_argument("--approvals", help="local approved_items.json (else read from private HF dataset)")

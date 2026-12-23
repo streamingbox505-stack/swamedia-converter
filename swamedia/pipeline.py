@@ -63,19 +63,10 @@ def merge_shards(store, records, approvals, prev_states=()):
 
 # ---------- discovery ----------
 def discover(fetch_page, cache=None, kinds=("movie", "series"), catalog_url=None):
-    records, stats, warnings = {}, [], []
-    for k in kinds:
-        r, s, w = crawl_kind(k, fetch_page, cache)
-        for rid, rec in r.items():
-            if rid in records:
-                warnings.append(f"id {rid} appears under both kinds; kept first")
-                continue
-            records[rid] = rec
-        stats.append(s); warnings += w
-    if catalog_url:
-        from .collector import fetch_catalog, catalog_records
-        extra, s, w = catalog_records(fetch_catalog(catalog_url), kinds)
-        records.update(extra); stats.append(s); warnings += w
+    # Exom is the only discovery source; never crawl the old SwaMedia API.
+    from .collector import CATALOG_URL, fetch_catalog, catalog_records
+    records, s, warnings = catalog_records(fetch_catalog(catalog_url or CATALOG_URL), kinds)
+    stats = [s]
     decisions = {rid: policy.classify(rec) for rid, rec in records.items()}
     conflicts = folder_conflicts({i: records[i] for i, d in decisions.items() if d.status != "excluded"})
     return records, decisions, stats, warnings, conflicts
