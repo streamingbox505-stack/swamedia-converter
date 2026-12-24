@@ -1,0 +1,33 @@
+name: restore-manifest
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: swamedia-manifest-jaynes-studio-movie2
+  cancel-in-progress: false
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.11"}
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: pip install -r requirements-dev.txt
+      - run: python -m pytest -q tests
+      - name: Restore existing uploaded tasks only
+        env:
+          HF_REPO: jaynes-studio/movie2
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_REPOS: ${{ vars.HF_REPOS }}
+          HF_TOKENS: ${{ secrets.HF_TOKENS }}
+          HF_ALLOW_PUBLIC: ${{ vars.HF_ALLOW_PUBLIC }}
+        run: |
+          { [ -n "$HF_TOKEN" ] || [ -n "$HF_TOKENS" ]; } || { echo '::error::HF_TOKEN missing'; exit 1; }
+          python -m swamedia.cli --mode restore-manifest
+      - uses: actions/upload-artifact@v4
+        with:
+          name: restore-manifest-report
+          path: out/restore_manifest_report.json

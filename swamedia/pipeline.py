@@ -55,7 +55,7 @@ def merge_shards(store, records, approvals, prev_states=()):
         return {"merged_shards": 0}
     tasks = state["tasks"]
     inherit_ready(tasks, prev_states)
-    store.commit([], {STATE_PATH: state, SERVING_PATH: build_serving(records, approved, tasks),
+    store.commit([], {STATE_PATH: state, SERVING_PATH: build_serving(records, approved, tasks, store.load_json(SERVING_PATH, {"items": {}})),
                       PURGE_PATH: purge_report(records, tasks)}, f"swamedia: merge {len(paths)} shard(s)", deletes=paths)
     c = Counter(t["status"] for t in tasks.values())
     return {"merged_shards": len(paths), "task_counts": dict(c), "ready": sum(1 for t in tasks.values() if t.get("ready"))}
@@ -269,23 +269,68 @@ def plan_item(item_id, rec, drive, fetch_details=None):
 
 
 # ---------- serving manifest (opaque; no HF/Drive URLs) ----------
-def build_serving(records, approvals_ok, tasks):
-    items = {}
+def build_serving(records, approvals_ok, tasks, previous=None):
+    """Retain published media and recover uploaded legacy tasks without rediscovery.
+
+    Unknown Exom tasks still require current review. Numeric legacy IDs were
+    previously uploaded; recovering them never fetches the retired SwaMedia API.
+    Explicit exclusions and blocked tasks always override retention.
+    """
+    from copy import deepcopy
+    from pathlib import PurePosixPath
+    items = deepcopy((previous or {}).get("items", {}))
+    excluded = {rid for rid, rec in records.items() if policy.classify(rec).status == "excluded"}
+    for rid in excluded:
+        items.pop(rid, None)
     for t in tasks.values():
-        rid = t["item_id"]
-        if not t.get("ready") or rid not in approvals_ok or rid not in records:
+        rid = str(t["item_id"])
+        media_id = st.media_id(t["key"])
+        if t.get("blocked") or not t.get("ready"):
+            if rid in items:
+                items[rid]["episodes"] = [e for e in items[rid]["episodes"] if e["media_id"] != media_id]
             continue
-        if policy.classify(records[rid]).status == "excluded":
-            continue  # exclusion beats everything
-        rec = records[rid]
+        if rid in excluded:
+            continue
+        rec = records.get(rid)
+        if rec is not None and rid not in approvals_ok:
+            continue
+        if rec is None and not rid.isdigit():
+            continue
+        path = t.get("path", "")
+        if not path or ".." in PurePosixPath(path).parts or not path.startswith(f"videos/swamedia/{rid}/"):
+            continue
+        if rec is None and t.get("status") != "uploaded":
+            continue
+        if rec is None:
+            # Use the actual uploaded filename, never fabricated catalog metadata.
+            rec = {"title": PurePosixPath(t.get("original_name") or path).stem,
+                   "type": "series" if t.get("episode") is not None else "movie"}
         it = items.setdefault(rid, {"title": rec.get("title"), "dj": normalize_dj(rec.get("dj_dubber", "")),
                                     "type": rec.get("type"), "episodes": []})
-        it["episodes"].append({"media_id": st.media_id(t["key"]), "season": t["season"], "episode": t["episode"],
-                               "part": t["part"], "path": t["path"],
-                               **({"repo": t["repo"]} if t.get("repo") else {})})  # path is SERVER-SIDE only
+        episode = {"media_id": media_id, "season": t.get("season"), "episode": t.get("episode"),
+                   "part": t.get("part"), "path": path,
+                   **({"repo": t["repo"]} if t.get("repo") else {})}
+        it["episodes"] = [e for e in it["episodes"] if e["media_id"] != media_id]
+        it["episodes"].append(episode)
+    items = {rid: it for rid, it in items.items() if it.get("episodes")}
     for it in items.values():
-        it["episodes"].sort(key=lambda e: (e["season"] or 0, e["episode"] if e["episode"] is not None else 10**9, e["part"] or 0))
+        it["episodes"].sort(key=lambda e: (e.get("season") or 0, e.get("episode") if e.get("episode") is not None else 10**9, e.get("part") or 0))
     return {"schema": 1, "items": items}
+
+
+def restore_manifest(store):
+    """Repair the existing dataset only; no discovery, D1 writes, or conversions."""
+    store.ensure_private()
+    state, _ = load_state(store)
+    tasks = state["tasks"]
+    for t in tasks.values():
+        if t.get("ready") and t.get("status") == "uploaded" and not t.get("repo"):
+            t["repo"] = store.repo
+    previous = store.load_json(SERVING_PATH, {"schema": 1, "items": {}})
+    manifest = build_serving({}, set(), tasks, previous)
+    store.commit([], {SERVING_PATH: manifest}, "swamedia: restore uploaded tasks in serving manifest")
+    return {"items": len(manifest["items"]),
+            "episodes": sum(len(it["episodes"]) for it in manifest["items"].values())}
 
 
 def purge_report(records, tasks):
@@ -324,7 +369,7 @@ def run_convert(store, drive, records, approvals, workdir, *, kind="all", only_i
     def payload():
         if shard:
             return {spath: {"shard": list(shard), "tasks": {k: v for k, v in tasks.items() if mine(v["item_id"])}}}
-        return {STATE_PATH: state, SERVING_PATH: build_serving(records, approved, tasks), PURGE_PATH: purge_report(records, tasks)}
+        return {STATE_PATH: state, SERVING_PATH: build_serving(records, approved, tasks, store.load_json(SERVING_PATH, {"items": {}})), PURGE_PATH: purge_report(records, tasks)}
 
     started = time.time()
     # Priorities: items that already have ready media come first (so new episodes of live series are found and
@@ -381,7 +426,7 @@ def run_convert(store, drive, records, approvals, workdir, *, kind="all", only_i
                 t["attempts"], t["reason"] = 0, None
                 os.remove(p)  # clean output only AFTER upload verified
             if not shard:
-                store.commit([], {STATE_PATH: state, SERVING_PATH: build_serving(records, approved, tasks)}, "swamedia: mark ready")
+                store.commit([], {STATE_PATH: state, SERVING_PATH: build_serving(records, approved, tasks, store.load_json(SERVING_PATH, {"items": {}}))}, "swamedia: mark ready")
         except Exception as e:  # upload failure != Drive failure
             for t, _ in batch:
                 st.mark_failed(t, f"upload: {type(e).__name__}", "network", now_fn(), stage="upload")

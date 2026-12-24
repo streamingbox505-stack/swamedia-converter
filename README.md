@@ -68,3 +68,11 @@ Rekodi ambazo `is_published` si true hazikusanywi. Chanzo kikishindwa, run inasi
 - Anza Actions → swamedia-converter → `discover`. Mabadiliko haya hayaendeshi convert wala kupakia video moja kwa moja. Upakuaji wa video za catalog na upload ya HF vinahitaji ukaguzi halisi wa mmiliki.
 
 Majaribio mapya: `python -m pytest -q tests/test_catalog_media.py`. Yanajumuisha HLS fixture inayobadilishwa kuwa MP4 halisi, AVI signature, metadata/IDs, host/redirect guards na rejection ya live/encrypted playlists.
+
+## 9. Kurejesha tasks zilizotayari kwenye manifest
+
+Actions → **restore-manifest** → Run workflow hurejesha `state/tasks.json` na shards zilizobaki (10/20 au makundi mengine) katika `manifest/serving.json` ya **jaynes-studio/movie2**. Haitabadilisha tasks, haitapakua video, haitafanya conversion, haitakusanya SwaMedia, wala kuandika D1. Inahitaji `HF_TOKEN` au token sahihi kutoka `HF_REPOS`/`HF_TOKENS` yenye ruhusa ya dataset hiyo; dataset iliyo public bado inahitaji sharti lililopo `HF_ALLOW_PUBLIC=true`. Haibadilishi visibility.
+
+Video za zamani zenye IDs za namba, `status=uploaded`, `ready=true`, njia sahihi na zisizo blocked hurejeshwa hata kama catalog mpya ni Exom pekee. Metadata ya manifest iliyopo hubaki; ikikosekana, title hutokana na jina halisi la faili, DJ hubaki unknown na type hukadiriwa kwa uwepo wa episode number. `repo` ya video hubaki ili isielekezwe kwenye dataset isiyo na video. Video mpya za Exom bado zinahitaji idhini; explicit exclusions na blocked tasks hazina bypass.
+
+Njia za sync-d1, merge-shards na conversion checkpoints zinatumia generator hii pia. Majaribio: `python -m pytest -q tests`.

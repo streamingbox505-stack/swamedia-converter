@@ -156,7 +156,7 @@ def _write(out, name, obj):
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mode", choices=["discover", "dry-run", "convert", "sync-d1", "merge-shards"], default="discover")
+    ap.add_argument("--mode", choices=["discover", "dry-run", "convert", "sync-d1", "merge-shards", "restore-manifest"], default="discover")
     ap.add_argument("--kind", choices=["all", "movie", "series"], default="all")
     ap.add_argument("--catalog-url", default=os.environ.get("SWAMEDIA_CATALOG_URL") or None, help="Exom catalog URL; SwaMedia discovery is disabled")
     ap.add_argument("--only-item-id")
@@ -172,6 +172,24 @@ def main(argv=None):
     ap.add_argument("--budget-minutes", type=int, default=310)
     a = ap.parse_args(argv)
     os.makedirs(a.out, exist_ok=True)
+    if a.mode == "restore-manifest":
+        from .hf_state import HFStore
+        # Explicit target: do not let pool rotation write into a different dataset.
+        target = os.environ["HF_REPO"]
+        token = os.environ.get("HF_TOKEN", "")
+        if os.environ.get("HF_TOKENS", "").strip():
+            repos = [v.strip() for v in os.environ.get("HF_REPOS", "").split(",") if v.strip()]
+            tokens = [v.strip() for v in os.environ["HF_TOKENS"].split(",")]
+            if len(repos) != len(tokens) or target not in repos:
+                sys.exit("BLOCKED: target must exist in matching HF_REPOS/HF_TOKENS")
+            token = tokens[repos.index(target)]
+        if not token:
+            sys.exit("BLOCKED: Hugging Face token missing for target")
+        store = HFStore(target, token)
+        result = pipeline.restore_manifest(store)
+        _write(a.out, "restore_manifest_report.json", result)
+        print(json.dumps(result))
+        return
     kinds = ("movie", "series") if a.kind == "all" else (a.kind,)
     records, decisions, stats, warnings, conflicts = pipeline.discover(_fetch_page, PageCache(os.path.join(a.workdir, "pages")), kinds, catalog_url=a.catalog_url)
     report = pipeline.discovery_report(records, decisions, stats, warnings, conflicts)
@@ -190,13 +208,13 @@ def main(argv=None):
         store = HFStore(active_repo, repo_tokens.get(active_repo, hf_token))  # enforces PRIVATE
         approvals = auto if auto is not None else (json.load(open(a.approvals, encoding="utf-8")) if a.approvals else store.load_json("approved_items.json", {"items": []}))
         approved, _ = policy.approved_ids(records, approvals)
-        tasks = store.load_json(pipeline.STATE_PATH, {"tasks": {}})["tasks"]
+        tasks = pipeline.load_state(store)[0]["tasks"]
         pipeline.inherit_ready(tasks, load_prev_states(HFStore, hf_token, repos=prev_repos, repo_tokens=repo_tokens))
         # Also refresh the HF-hosted catalog JSON here, not just D1: the content-api Worker can
         # read manifest/serving.json straight from HF (cheap, cacheable) instead of querying D1
         # on every request, which is what was burning through the D1 daily quota. D1 stays the
         # system of record for the admin/import tooling; HF becomes the read path the app uses.
-        store.commit([], {pipeline.SERVING_PATH: pipeline.build_serving(records, approved, tasks)},
+        store.commit([], {pipeline.SERVING_PATH: pipeline.build_serving(records, approved, tasks, store.load_json(pipeline.SERVING_PATH, {"items": {}}))},
                      "swamedia: refresh serving.json (sync-d1)")
         stmts = d1.build_statements(records, decisions, approved, tasks, store.repo)
         d1.write_sql_file(stmts, os.path.join(a.workdir, "d1_sync.sql"))  # local only, contains links: NOT uploaded as artifact
