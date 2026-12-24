@@ -155,6 +155,45 @@ def resolve_episode_file(entry, drive):
     return None, issues
 
 
+def resolve_exom_episodes(rec, drive):
+    """Use each catalog episode's own source and explicit numbers, not playlist names."""
+    from .collector import _refs_from_record_fields
+    import re
+
+    def number(value, minimum):
+        if isinstance(value, bool) or not isinstance(value, (int, str)):
+            return None
+        if isinstance(value, str) and not re.fullmatch(r"[0-9]+", value.strip()):
+            return None
+        value = int(value)
+        return value if value >= minimum else None
+
+    files, issues, overrides = {}, [], {}
+    for index, episode in enumerate(rec["episodes"]):
+        if not isinstance(episode, dict):
+            issues.append({"type": "invalid_catalog_episode", "index": index})
+            continue
+        refs, unsupported = _refs_from_record_fields(episode, ("videoUrl", "streamUrl"))
+        issues += [{"type": "unsupported_source", **u} for u in unsupported]
+        if not refs:
+            issues.append({"type": "catalog_episode_missing_source", "index": index})
+            continue
+        f, iss = resolve_episode_file({"refs": refs}, drive)
+        issues += iss
+        if f is None:
+            continue
+        season = number(episode.get("seasonNumber"), 0)
+        ep = number(episode.get("episodeNumber"), 1)
+        info = EpisodeInfo(season=season, episode=ep)
+        if season is None or ep is None:
+            info.status, info.reason = "needs_review", "catalog_episode_missing_or_invalid_number"
+        if f.id in overrides and overrides[f.id] != info:
+            info = EpisodeInfo(status="needs_review", reason="catalog_source_multiple_episode_numbers")
+        files.setdefault(f.id, f)
+        overrides[f.id] = info
+    return list(files.values()), issues, overrides
+
+
 def resolve_files(rec, drive, *, item_id=None, fetch_details=None):
     """Return (files, issues, ep_overrides) for an item: folders recursed, single files via
     metadata, PLUS (when fetch_details is given) every episode/part it exposes.
@@ -174,6 +213,11 @@ def resolve_files(rec, drive, *, item_id=None, fetch_details=None):
     an item with nothing usable in either source simply falls through to the original
     behaviour (its get_movies.php video_url/download_url, exactly as before).
     """
+    # Explicit EXOM episodes are authoritative. Do not add the parent stream as
+    # another unnumbered task, or call the retired details API for this record.
+    if (rec.get("source_provider") == "exom_catalog" and rec.get("type") == "series"
+            and isinstance(rec.get("episodes"), list) and rec["episodes"]):
+        return resolve_exom_episodes(rec, drive)
     ep_overrides: dict = {}
     files, issues = {}, []
     if fetch_details is not None and item_id is not None:
@@ -391,7 +435,15 @@ def run_convert(store, drive, records, approvals, workdir, *, kind="all", only_i
         plan = plan_item(rid, rec, drive, fetch_details=fetch_details)
         rep["problems"] += [f"item {rid}: {i['type']}" for i in plan["issues"] if i["type"] in {"permission", "quota", "unsupported_source"}]
         for t in plan["tasks"]:
-            tasks[t["key"]] = st.merge_task(tasks.get(t["key"]), t)
+            existing = tasks.get(t["key"])
+            # Repair only the old EXOM playlist-name review failure. Preserve
+            # uploaded progress, permission blocks and failed-task cooldowns.
+            if (rec.get("source_provider") == "exom_catalog" and rec.get("type") == "series"
+                    and t["status"] == "approved" and t.get("episode") is not None
+                    and existing and existing.get("status") == "needs_review"
+                    and existing.get("review_reason") == "no_explicit_number"):
+                existing = {**existing, "status": "approved"}
+            tasks[t["key"]] = st.merge_task(existing, t)
             tk = tasks[t["key"]]
             if st.eligible(tk, now_fn()) and not (tk["status"] == "uploaded" and tk.get("ready")):
                 found += 1
