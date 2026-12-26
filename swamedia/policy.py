@@ -72,6 +72,10 @@ def classify(rec: dict) -> Decision:
         return Decision("excluded", sorted(set(reasons)))
     if exom:
         return Decision("source_regular", [])
+    if rec.get("source_provider") == "jambo" and rec.get("published") is not True:
+        return Decision("excluded", ["jambo_unpublished"])
+    if not ratings and rec.get("source_provider") == "jambo":
+        return Decision("source_regular", [])
     if not ratings:
         return Decision("needs_review", ["age_rating_missing"])
     if len(set(ratings)) > 1:

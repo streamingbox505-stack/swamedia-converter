@@ -62,11 +62,19 @@ def merge_shards(store, records, approvals, prev_states=()):
 
 
 # ---------- discovery ----------
-def discover(fetch_page, cache=None, kinds=("movie", "series"), catalog_url=None):
+def discover(fetch_page, cache=None, kinds=("movie", "series"), catalog_url=None, sources="exom", jambo_client=None):
     # Exom is the only discovery source; never crawl the old SwaMedia API.
     from .collector import CATALOG_URL, fetch_catalog, catalog_records
-    records, s, warnings = catalog_records(fetch_catalog(catalog_url or CATALOG_URL), kinds)
-    stats = [s]
+    records, stats, warnings = {}, [], []
+    if sources in {"exom", "all"}:
+        records, s, warnings = catalog_records(fetch_catalog(catalog_url or CATALOG_URL), kinds)
+        stats.append(s)
+    if sources in {"jambo", "all"}:
+        from .jambo import collect
+        extra, extra_stats, errors = collect(jambo_client, kinds)
+        records.update(extra)
+        stats.extend(extra_stats)
+        warnings.extend("JAMBO " + json.dumps(e, ensure_ascii=False) for e in errors)
     decisions = {rid: policy.classify(rec) for rid, rec in records.items()}
     conflicts = folder_conflicts({i: records[i] for i, d in decisions.items() if d.status != "excluded"})
     return records, decisions, stats, warnings, conflicts
@@ -213,6 +221,9 @@ def resolve_files(rec, drive, *, item_id=None, fetch_details=None):
     an item with nothing usable in either source simply falls through to the original
     behaviour (its get_movies.php video_url/download_url, exactly as before).
     """
+    if rec.get("source_provider") == "jambo":
+        from .jambo import resolve_files as resolve_jambo_files
+        return resolve_jambo_files(rec)
     # Explicit EXOM episodes are authoritative. Do not add the parent stream as
     # another unnumbered task, or call the retired details API for this record.
     if (rec.get("source_provider") == "exom_catalog" and rec.get("type") == "series"
@@ -350,7 +361,7 @@ def build_serving(records, approvals_ok, tasks, previous=None):
             rec = {"title": PurePosixPath(t.get("original_name") or path).stem,
                    "type": "series" if t.get("episode") is not None else "movie"}
         it = items.setdefault(rid, {"title": rec.get("title"), "dj": normalize_dj(rec.get("dj_dubber", "")),
-                                    "type": rec.get("type"), "episodes": []})
+                                    "type": rec.get("type"), **({"source": "JAMBO MOVIES"} if rec.get("source_provider") == "jambo" else {}), "episodes": []})
         episode = {"media_id": media_id, "season": t.get("season"), "episode": t.get("episode"),
                    "part": t.get("part"), "path": path,
                    **({"repo": t["repo"]} if t.get("repo") else {})}

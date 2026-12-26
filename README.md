@@ -76,3 +76,26 @@ Actions → **restore-manifest** → Run workflow hurejesha `state/tasks.json` n
 Video za zamani zenye IDs za namba, `status=uploaded`, `ready=true`, njia sahihi na zisizo blocked hurejeshwa hata kama catalog mpya ni Exom pekee. Metadata ya manifest iliyopo hubaki; ikikosekana, title hutokana na jina halisi la faili, DJ hubaki unknown na type hukadiriwa kwa uwepo wa episode number. `repo` ya video hubaki ili isielekezwe kwenye dataset isiyo na video. Video mpya za Exom bado zinahitaji idhini; explicit exclusions na blocked tasks hazina bypass.
 
 Njia za sync-d1, merge-shards na conversion checkpoints zinatumia generator hii pia. Majaribio: `python -m pytest -q tests`.
+
+
+## 10. JAMBO MOVIES
+
+Chanzo kipya ni `https://dl3.rizio1.com/api/`; kila request hutumia `X-Jambo-Version-Code: 26`.
+`--sources jambo` hukusanya movies + series za JAMBO pekee; `--sources all` huunganisha Exom na JAMBO.
+Default `--sources exom` inalinda workflows za zamani na kuzuia shards 20 kupiga JAMBO kwa wakati mmoja.
+Movies/series hupaginate kwa limit=50 na offset+=50 hadi total_count. Movies hutumia external_video_url bila playback call.
+Episodes hutumia series_id halisi, kisha video_id kwa playback.php, ikisoma Location ya redirect bila kuifuata.
+Published si true => haiingii; makosa ya item/page yanaripotiwa bila kusimamisha vyanzo vingine.
+Delay ni sekunde 0.3 kati ya API calls; mafanikio yanacache saa 4 ndani ya work/jambo (si ripoti za umma).
+IDs zina prefix jambo-; media IDs na paths hutumia schema ile ile ya swamedia. Source ni JAMBO MOVIES; DJ haibuniwi.
+Namba halisi za season/episode zinahitajika; missing/conflicting numbers husubiri review.
+Kwa idhini ya mmiliki JAMBO isiyo na age_rating inaruhusiwa; explicit adult ratings, flags/markers na blocklist bado hushinda approval.
+MP4 inapakuliwa moja kwa moja; HLS VOD inapakuliwa kwa guards zilizopo na ffmpeg huifanya MP4/remux inapowezekana.
+Hosts uploadzote.online na storage.djmalogo.com zimeruhusiwa; unknown hosts, IP binafsi, DRM na live HLS havipitwi.
+Manifest iliyopo huhifadhiwa; video mpya inaingia baada ya upload na ready verification tu.
+
+Actions → **jambo-converter** → Run workflow: default convert, auto-approve kwa idhini ya mmiliki, max-files=100000,
+batch-size=1 (diski haitunzi kundi kubwa), budget dakika 300. ENABLE_CONVERSION na secrets/settings za HF zilizopo lazima ziwe sahihi.
+Workflow haina ratiba mpya; run inayofikia budget inaweza kuanzishwa tena na resume haitapakua uploaded/ready tena.
+`python -m swamedia.cli --sources jambo --mode discover` haipakui wala kupakia video.
+Majaribio: `python -m pytest -q tests`.

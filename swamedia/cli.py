@@ -159,6 +159,7 @@ def main(argv=None):
     ap.add_argument("--mode", choices=["discover", "dry-run", "convert", "sync-d1", "merge-shards", "restore-manifest"], default="discover")
     ap.add_argument("--kind", choices=["all", "movie", "series"], default="all")
     ap.add_argument("--catalog-url", default=os.environ.get("SWAMEDIA_CATALOG_URL") or None, help="Exom catalog URL; SwaMedia discovery is disabled")
+    ap.add_argument("--sources", choices=["exom", "jambo", "all"], default="exom", help="Discovery source; existing workflows retain Exom")
     ap.add_argument("--only-item-id")
     ap.add_argument("--max-files", type=int, default=5)
     ap.add_argument("--approvals", help="local approved_items.json (else read from private HF dataset)")
@@ -191,7 +192,8 @@ def main(argv=None):
         print(json.dumps(result))
         return
     kinds = ("movie", "series") if a.kind == "all" else (a.kind,)
-    records, decisions, stats, warnings, conflicts = pipeline.discover(_fetch_page, PageCache(os.path.join(a.workdir, "pages")), kinds, catalog_url=a.catalog_url)
+    records, decisions, stats, warnings, conflicts = pipeline.discover(_fetch_page, PageCache(os.path.join(a.workdir, "pages")), kinds, catalog_url=a.catalog_url, sources=a.sources,
+        jambo_client=__import__("swamedia.jambo", fromlist=["JamboClient"]).JamboClient(cache_dir=os.path.join(a.workdir, "jambo")) if a.sources in {"jambo", "all"} else None)
     report = pipeline.discovery_report(records, decisions, stats, warnings, conflicts)
     _write(a.out, "discovery_report.json", report)
     _write(a.out, "review_manifest.json", pipeline.review_manifest(records, decisions, conflicts))
@@ -238,7 +240,7 @@ def main(argv=None):
         if drive is None and any(r.kind in {"file", "folder"} for rec in records.values() for r in pipeline.extract_sources(rec)[0]):
             sys.exit("BLOCKED: GDRIVE_SERVICE_ACCOUNT_JSON missing for Drive sources")
         original_details = _make_fetch_details(os.path.join(a.workdir, "details"))
-        fetch_details = lambda rid: {} if str(rid).startswith("exom-") else original_details(rid)
+        fetch_details = lambda rid: {} if records.get(str(rid), {}).get("source_provider") in {"exom_catalog", "jambo"} else original_details(rid)
         if a.mode == "dry-run":
             if approvals is None:
                 sys.exit("dry-run needs --approvals approved_items.json")

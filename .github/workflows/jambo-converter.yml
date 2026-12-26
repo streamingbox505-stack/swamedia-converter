@@ -1,0 +1,58 @@
+name: jambo-converter
+on:
+  workflow_dispatch:
+    inputs:
+      mode: {description: "discover / dry-run / convert", type: choice, default: convert, options: [discover, dry-run, convert]}
+      max_files: {description: "Faili za juu (100000 = zote ndani ya budget)", type: string, default: "100000"}
+      budget_minutes: {description: "Budget ya conversion kwa dakika", type: string, default: "300"}
+permissions:
+  contents: read
+concurrency:
+  group: swamedia-converter-${{ vars.HF_REPO || 'unset' }}
+  cancel-in-progress: false
+jobs:
+  jambo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.11"}
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: pip install -r requirements-dev.txt
+      - run: python -m pytest -q tests
+      - uses: actions/cache@v4
+        with:
+          path: work/jambo
+          key: jambo-api-${{ github.run_id }}
+          restore-keys: jambo-api-
+      - name: JAMBO published movies and episodes -> existing manifest
+        env:
+          HF_REPO: ${{ vars.HF_REPO }}
+          HF_ALLOW_PUBLIC: ${{ vars.HF_ALLOW_PUBLIC }}
+          HF_PREV_REPOS: ${{ vars.HF_PREV_REPOS }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_REPOS: ${{ vars.HF_REPOS }}
+          HF_REPO_MAX_GB: ${{ vars.HF_REPO_MAX_GB }}
+          HF_TOKENS: ${{ secrets.HF_TOKENS }}
+          SWAMEDIA_MP4_HOSTS: ${{ vars.SWAMEDIA_MP4_HOSTS }}
+          SWAMEDIA_MAX_MP4_BYTES: ${{ vars.SWAMEDIA_MAX_MP4_BYTES || '4294967296' }}
+          ENABLE_CONVERSION: ${{ vars.ENABLE_CONVERSION }}
+          MODE: ${{ inputs.mode }}
+          MAX_FILES: ${{ inputs.max_files }}
+          BUDGET: ${{ inputs.budget_minutes }}
+        run: |
+          if [ "$MODE" = convert ] && [ "$ENABLE_CONVERSION" != true ]; then
+            echo "::error::ENABLE_CONVERSION must already be true"; exit 1
+          fi
+          python -m swamedia.cli --sources jambo --mode "$MODE" --kind all --auto-approve --max-files "$MAX_FILES" --batch-size 1 --budget-minutes "$BUDGET"
+      - name: Summary
+        if: always()
+        run: '[ ! -f out/summary.md ] || cat out/summary.md >> "$GITHUB_STEP_SUMMARY"'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: jambo-reports
+          path: out/
+          if-no-files-found: ignore
+          retention-days: 14

@@ -16,7 +16,7 @@ class DirectRef:
 
 def allowed_hosts():
     """Hosts a catalog/episode source URL is allowed to point at directly."""
-    return {"swamedia.co.tz", "exom-cdn.b-cdn.net", "vz-396d4e2a-816.b-cdn.net"} | {h.strip().lower() for h in os.environ.get("SWAMEDIA_MP4_HOSTS", "").split(",") if h.strip()}
+    return {"swamedia.co.tz", "exom-cdn.b-cdn.net", "vz-396d4e2a-816.b-cdn.net", "uploadzote.online", "storage.djmalogo.com"} | {h.strip().lower() for h in os.environ.get("SWAMEDIA_MP4_HOSTS", "").split(",") if h.strip()}
 
 
 def _host_allowed(hostname):
